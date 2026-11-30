@@ -1,0 +1,26 @@
+# Environment variables & API secrets (NEVER commit)
+.env
+.env.*
+
+# Python bytecode & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Generated runtime & demo outputs
+merchant_map.html
+map_sync_state.json
+month_*_chronicle_payload.json
+month_*_chronicle_story.md
+month_*_prompt_preview.txt
+test_month_*_payload.json
+
+# OS / IDE artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
