@@ -14,6 +14,7 @@ import sys
 import random
 import time
 import webbrowser
+from pathlib import Path
 from typing import Dict, List, Optional, Any
 
 # Ensure UTF-8 output across Windows consoles
@@ -2905,7 +2906,7 @@ class MerchantGameCLI:
         render_parchment_map(self.player, output_path=map_path, current_day=self.engine.current_day)
 
         try:
-            webbrowser.open(f"file:///{map_path.replace(os.sep, '/')}")
+            webbrowser.open(Path(map_path).resolve().as_uri())
             browser_status = f"[bold green]Opened visual parchment map in browser:[/bold green] [cyan]{map_path}[/cyan]\n[dim](Auto-sync active: Keep this window open alongside your terminal!)[/dim]"
         except Exception:
             browser_status = f"[yellow]Parchment map rendered to:[/yellow] [cyan]{map_path}[/cyan]"

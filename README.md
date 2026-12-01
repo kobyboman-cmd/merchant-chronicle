@@ -73,7 +73,7 @@ graph TD
 ## 3. Directory Layout
 
 ```
-merchant_chronicle/
+merchant-chronicle/
 ├── engine/
 │   ├── __init__.py            # Module exports
 │   ├── models.py              # Commodity, CausalEvent, City, Road, PriceBelief, Rumor, JourneyEntry
