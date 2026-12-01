@@ -94,8 +94,9 @@ class DominoEngine:
         # Rule cooldown tracking: rule_id -> last_fired_day
         self.rule_cooldowns: Dict[str, int] = {}
 
-        # Procedural shock timing: first shock between day 3 and 5, then every 5-8 days
-        self.next_shock_day: int = self.rng.randint(3, 5)
+        # Procedural Major Economic Earthquake timing:
+        # Rare tectonic disasters ("Seasons of Fast and Feast"): first shock Day 6-10, then every 12-18 days
+        self.next_shock_day: int = self.rng.randint(6, 10)
         self.shock_history: List[str] = []
 
         self.root_templates: List[RootShockTemplate] = self._init_root_templates()
@@ -165,25 +166,35 @@ class DominoEngine:
     def _execute_mine_collapse(self, engine: DominoEngine, day: int) -> CausalEvent:
         city = self.world.get_city("kraghold")
         old_iron_prod = city.current_production[Commodity.IRON_ORE.value]
-        city.current_production[Commodity.IRON_ORE.value] = max(4.0, round(old_iron_prod * 0.4, 1))
-        city.current_production[Commodity.WEAPONS.value] = max(2.0, round(city.current_production[Commodity.WEAPONS.value] * 0.5, 1))
+        city.current_production[Commodity.IRON_ORE.value] = max(2.0, round(old_iron_prod * 0.25, 1))
+        city.current_production[Commodity.WEAPONS.value] = max(1.0, round(city.current_production[Commodity.WEAPONS.value] * 0.35, 1))
+        city.inventory[Commodity.IRON_ORE.value] = max(8.0, round(city.inventory[Commodity.IRON_ORE.value] * 0.25, 1))
         # Spikes timber consumption for structural shaft shoring
-        city.current_consumption[Commodity.TIMBER.value] += 6.0
-        city.inventory[Commodity.TIMBER.value] = max(0.0, city.inventory[Commodity.TIMBER.value] - 20.0)
-        city.wealth = max(0.0, city.wealth - 250.0)
+        city.current_consumption[Commodity.TIMBER.value] += 8.0
+        city.inventory[Commodity.TIMBER.value] = max(4.0, round(city.inventory[Commodity.TIMBER.value] * 0.25, 1))
+        city.wealth = max(0.0, city.wealth - 300.0)
+        city.register_crisis("MINE_COLLAPSE", commodities=[Commodity.TIMBER.value, Commodity.IRON_ORE.value, Commodity.WEAPONS.value], until_day=day + 14)
         EconomyEngine.update_all_prices(city)
+
+        # Ripple weapons & iron scarcity to neighboring towns
+        for n_cid, _ in self.world.get_neighbors(city.city_id):
+            nc = self.world.get_city(n_cid)
+            if nc.tier != SettlementTier.BORDER_GATE:
+                nc.inventory[Commodity.IRON_ORE.value] = max(5.0, round(nc.inventory[Commodity.IRON_ORE.value] * 0.55, 1))
+                nc.register_crisis("MINE_COLLAPSE", commodities=[Commodity.IRON_ORE.value, Commodity.WEAPONS.value], until_day=day + 10)
+                EconomyEngine.update_all_prices(nc)
 
         evt = self.ledger.record_event(
             day=day,
             location_id=city.city_id,
             event_type="ROOT_SHOCK",
             mechanical_delta={
+                "earthquake": "DEEP_SHAFT_COLLAPSE",
                 "production.Iron_Ore_delta": city.current_production[Commodity.IRON_ORE.value] - old_iron_prod,
-                "consumption.Timber_delta": 6.0,
-                "inventory.Timber_loss": 20.0,
-                "wealth_delta": -250.0,
+                "consumption.Timber_delta": 8.0,
+                "wealth_delta": -300.0,
             },
-            truth_summary="A seismic rockburst ruptured lower Deepdelve shafts at Kraghold, halving ore extraction and creating an emergency demand for mine shoring timber.",
+            truth_summary="ECONOMIC EARTHQUAKE (Deep-Shaft Collapse): A seismic rockburst ruptured Deepdelve shafts at Kraghold, crippling regional iron extraction and triggering urgent shoring-timber shortages across the marches.",
             parent_event_id=None,
             discovered_by_player=False,
             actors_involved=["Kraghold Mining Guild", "Deepdelve Wardens"],
@@ -199,8 +210,10 @@ class DominoEngine:
     def _execute_bumper_harvest(self, engine: DominoEngine, day: int) -> CausalEvent:
         city = self.world.get_city("oakhaven")
         city.current_production[Commodity.GRAIN.value] = round(city.current_production[Commodity.GRAIN.value] * 1.8, 1)
-        city.inventory[Commodity.GRAIN.value] += 45.0
+        city.inventory[Commodity.GRAIN.value] += 55.0
         city.wealth += 200.0
+        city.clear_crisis("FAMINE")
+        city.clear_crisis("CROP_BLIGHT")
         EconomyEngine.update_all_prices(city)
 
         evt = self.ledger.record_event(
@@ -209,7 +222,7 @@ class DominoEngine:
             event_type="ROOT_SHOCK",
             mechanical_delta={
                 "production.Grain_multiplier": 1.8,
-                "inventory.Grain_delta": 45.0,
+                "inventory.Grain_delta": 55.0,
                 "wealth_delta": 200.0,
             },
             truth_summary="A warm, golden autumn brought a record grain harvest to Oakhaven's riverside farms, filling granaries to overflowing.",
@@ -225,19 +238,28 @@ class DominoEngine:
     def _execute_crop_blight(self, engine: DominoEngine, day: int) -> CausalEvent:
         city = self.world.get_city("oakhaven")
         old_prod = city.current_production[Commodity.GRAIN.value]
-        city.current_production[Commodity.GRAIN.value] = max(3.0, round(old_prod * 0.45, 1))
-        city.inventory[Commodity.GRAIN.value] = max(2.0, city.inventory[Commodity.GRAIN.value] - 30.0)
+        city.current_production[Commodity.GRAIN.value] = max(2.0, round(old_prod * 0.25, 1))
+        city.inventory[Commodity.GRAIN.value] = max(8.0, round(city.inventory[Commodity.GRAIN.value] * 0.25, 1))
+        city.register_crisis("CROP_BLIGHT", commodities=[Commodity.GRAIN.value, Commodity.FINE_FLOUR.value], until_day=day + 14)
         EconomyEngine.update_all_prices(city)
+
+        # Ripple regional blight panic to neighboring granaries
+        for n_cid, _ in self.world.get_neighbors(city.city_id):
+            nc = self.world.get_city(n_cid)
+            if nc.tier != SettlementTier.BORDER_GATE:
+                nc.inventory[Commodity.GRAIN.value] = max(6.0, round(nc.inventory[Commodity.GRAIN.value] * 0.45, 1))
+                nc.register_crisis("FAMINE", commodities=[Commodity.GRAIN.value, Commodity.FINE_FLOUR.value], until_day=day + 12)
+                EconomyEngine.update_all_prices(nc)
 
         evt = self.ledger.record_event(
             day=day,
             location_id=city.city_id,
             event_type="ROOT_SHOCK",
             mechanical_delta={
+                "earthquake": "REGIONAL_BLIGHT",
                 "production.Grain_delta": city.current_production[Commodity.GRAIN.value] - old_prod,
-                "inventory.Grain_loss": 30.0,
             },
-            truth_summary="A foul black ergot blight blackened Oakhaven's wheat acreage, spoiling sheaves and sharply curbing grain production.",
+            truth_summary="ECONOMIC EARTHQUAKE (Regional Blight): A foul black ergot blight swept Oakhaven's wheat valley and spoiled neighboring granaries, opening severe regional grain shortages!",
             parent_event_id=None,
             discovered_by_player=False,
             actors_involved=["Oakhaven Agrarian Council"],
@@ -249,11 +271,28 @@ class DominoEngine:
     def _execute_river_flood(self, engine: DominoEngine, day: int) -> CausalEvent:
         city = self.world.get_city("oakhaven")
         road = self.world.get_road("road_oakhaven_kraghold")
-        timber_lost = min(50.0, city.inventory[Commodity.TIMBER.value])
-        city.inventory[Commodity.TIMBER.value] = max(0.0, city.inventory[Commodity.TIMBER.value] - timber_lost)
-        city.current_production[Commodity.TIMBER.value] = max(2.0, round(city.current_production[Commodity.TIMBER.value] * 0.5, 1))
+        timber_lost = round(city.inventory[Commodity.TIMBER.value] * 0.65, 1)
+        city.inventory[Commodity.TIMBER.value] = max(4.0, round(city.inventory[Commodity.TIMBER.value] - timber_lost, 1))
+        city.current_production[Commodity.TIMBER.value] = max(2.0, round(city.current_production[Commodity.TIMBER.value] * 0.35, 1))
         road.road_quality = max(0.15, round(road.road_quality - 0.30, 2))
         road.danger_level = min(0.85, round(road.danger_level + 0.20, 2))
+        city.register_crisis("FLOOD_DISRUPTION", commodities=[Commodity.TIMBER.value, Commodity.GRAIN.value], until_day=day + 14)
+
+        # Great Flood washes out a deep river bridge!
+        bridge_washed_name = ""
+        for r in self.world.roads.values():
+            if r.crossing_type == CrossingType.DEEP_RIVER and r.bridge_status == BridgeStatus.INTACT_BRIDGE:
+                r.bridge_status = BridgeStatus.DESTROYED
+                r.days_destroyed = 1
+                bridge_washed_name = f" The great flood tore down the river bridge on {r.name}, severing direct wagon trade!"
+                for ep_cid in (r.city_a, r.city_b):
+                    ep = self.world.get_city(ep_cid)
+                    if ep.tier != SettlementTier.BORDER_GATE:
+                        ep.is_river_severed = True
+                        ep.register_crisis("SEVERED_BRIDGE", commodities=list(RAW_COMMODITIES), until_day=day + 12)
+                        EconomyEngine.update_all_prices(ep)
+                break
+
         EconomyEngine.update_all_prices(city)
 
         evt = self.ledger.record_event(
@@ -261,12 +300,13 @@ class DominoEngine:
             location_id=city.city_id,
             event_type="ROOT_SHOCK",
             mechanical_delta={
+                "earthquake": "GREAT_FLOOD",
                 "inventory.Timber_washed_away": timber_lost,
                 "production.Timber_delta": -5.0,
                 "road_quality_delta": -0.30,
                 "road_danger_delta": 0.20,
             },
-            truth_summary=f"Torrential rains caused the King's River to crest violently, washing away {timber_lost:.0f} lumber logs and swamping the highway to Kraghold.",
+            truth_summary=f"ECONOMIC EARTHQUAKE (Great Flood): Torrential rains caused the King's River to crest violently, sweeping away {timber_lost:.0f} lumber logs.{bridge_washed_name}",
             parent_event_id=None,
             discovered_by_player=False,
             actors_involved=["Oakhaven Lumber Guild", "River Wardens"],
@@ -280,10 +320,12 @@ class DominoEngine:
     def _execute_clan_raid(self, engine: DominoEngine, day: int) -> CausalEvent:
         city = self.world.get_city("dunmere")
         road = self.world.get_road("road_oakhaven_dunmere")
-        city.current_consumption[Commodity.WEAPONS.value] += 5.0
+        city.current_consumption[Commodity.WEAPONS.value] += 6.0
         city.current_consumption[Commodity.GRAIN.value] += 6.0
+        city.inventory[Commodity.WEAPONS.value] = max(6.0, round(city.inventory[Commodity.WEAPONS.value] * 0.35, 1))
         city.wealth = max(0.0, city.wealth - 200.0)
         road.danger_level = min(0.90, round(road.danger_level + 0.35, 2))
+        city.register_crisis("SIEGE_EMBARGO", commodities=[Commodity.WEAPONS.value, Commodity.GRAIN.value], until_day=day + 14)
         EconomyEngine.update_all_prices(city)
 
         evt = self.ledger.record_event(
@@ -291,12 +333,13 @@ class DominoEngine:
             location_id=city.city_id,
             event_type="ROOT_SHOCK",
             mechanical_delta={
-                "consumption.Weapons_delta": 5.0,
+                "earthquake": "BORDER_INCURSION",
+                "consumption.Weapons_delta": 6.0,
                 "consumption.Grain_delta": 6.0,
                 "wealth_lost": 200.0,
                 "road_danger_delta": 0.35,
             },
-            truth_summary="Hill clan raiders struck Dunmere's perimeter redoubts, forcing emergency weapons procurement and unsettling border roads.",
+            truth_summary="ECONOMIC EARTHQUAKE (Northern Incursion): Hill clan raiders struck Dunmere's perimeter redoubts, forcing emergency arms and grain requisitioning!",
             parent_event_id=None,
             discovered_by_player=False,
             actors_involved=["Dunmere Cohort", "Northern Hill Clans"],
@@ -309,8 +352,10 @@ class DominoEngine:
 
     def _execute_siege_mobilization(self, engine: DominoEngine, day: int) -> CausalEvent:
         city = self.world.get_city("dunmere")
-        city.target_inventory[Commodity.WEAPONS.value] = 90.0
-        city.current_consumption[Commodity.WEAPONS.value] = max(8.0, city.current_consumption[Commodity.WEAPONS.value] + 4.0)
+        city.target_inventory[Commodity.WEAPONS.value] = 110.0
+        city.current_consumption[Commodity.WEAPONS.value] = max(9.0, city.current_consumption[Commodity.WEAPONS.value] + 5.0)
+        city.inventory[Commodity.WEAPONS.value] = max(8.0, round(city.inventory[Commodity.WEAPONS.value] * 0.40, 1))
+        city.register_crisis("SIEGE_EMBARGO", commodities=[Commodity.WEAPONS.value, Commodity.IRON_ORE.value, Commodity.GRAIN.value], until_day=day + 14)
         EconomyEngine.update_all_prices(city)
 
         evt = self.ledger.record_event(
@@ -318,11 +363,12 @@ class DominoEngine:
             location_id=city.city_id,
             event_type="ROOT_SHOCK",
             mechanical_delta={
-                "target_inventory.Weapons": 90.0,
-                "consumption.Weapons_delta": 4.0,
+                "earthquake": "SIEGE_MOBILIZATION",
+                "target_inventory.Weapons": 110.0,
+                "consumption.Weapons_delta": 5.0,
                 "mobilization_state": 1,
             },
-            truth_summary="Dunmere's castellan declared high alert across the frontier, ordering arsenals packed to capacity and doubling sentry weapon rations.",
+            truth_summary="ECONOMIC EARTHQUAKE (Siege Mobilization): Dunmere's castellan declared war readiness across the frontier, emptying arsenals and driving emergency weapons prices skyward!",
             parent_event_id=None,
             discovered_by_player=False,
             actors_involved=["Dunmere Governor Sir Brand"],
@@ -335,19 +381,29 @@ class DominoEngine:
     def _execute_spice_embargo(self, engine: DominoEngine, day: int) -> CausalEvent:
         city = self.world.get_city("vaelis")
         old_prod = city.current_production[Commodity.SALT_SPICE.value]
-        city.current_production[Commodity.SALT_SPICE.value] = max(1.0, round(old_prod * 0.25, 1))
-        city.inventory[Commodity.SALT_SPICE.value] = max(1.0, round(city.inventory[Commodity.SALT_SPICE.value] * 0.35, 1))
+        city.current_production[Commodity.SALT_SPICE.value] = max(1.0, round(old_prod * 0.20, 1))
+        city.inventory[Commodity.SALT_SPICE.value] = max(5.0, round(city.inventory[Commodity.SALT_SPICE.value] * 0.25, 1))
+        city.register_crisis("TRADE_WAR", commodities=[Commodity.SALT_SPICE.value, Commodity.WEAPONS.value], until_day=day + 14)
         EconomyEngine.update_all_prices(city)
+
+        # Ripple Guild Trade War spice/salt shock into connected hubs
+        for n_cid, _ in self.world.get_neighbors(city.city_id):
+            nc = self.world.get_city(n_cid)
+            if nc.tier != SettlementTier.BORDER_GATE:
+                nc.inventory[Commodity.SALT_SPICE.value] = max(4.0, round(nc.inventory[Commodity.SALT_SPICE.value] * 0.40, 1))
+                nc.register_crisis("TRADE_WAR", commodities=[Commodity.SALT_SPICE.value], until_day=day + 12)
+                EconomyEngine.update_all_prices(nc)
 
         evt = self.ledger.record_event(
             day=day,
             location_id=city.city_id,
             event_type="ROOT_SHOCK",
             mechanical_delta={
+                "earthquake": "GUILD_TRADE_WAR",
                 "production.Salt_Spice_delta": city.current_production[Commodity.SALT_SPICE.value] - old_prod,
                 "inventory.Salt_Spice_depleted": True,
             },
-            truth_summary="Southern corsairs and rival merchant houses placed a sea blockade outside Vaelis's harbor, strangling salt and spice imports.",
+            truth_summary="ECONOMIC EARTHQUAKE (Guild Trade War): Rival maritime houses blockaded Vaelis's spice wharves, choking salt and spice imports across the realm!",
             parent_event_id=None,
             discovered_by_player=False,
             actors_involved=["Vaelis Maritime Guild", "Southern Syndicate"],
@@ -554,6 +610,7 @@ class DominoEngine:
             city.current_production[Commodity.IRON_ORE.value] = max(1.0, round(old_iron_prod * 0.15, 1))
             city.current_production[Commodity.WEAPONS.value] = max(1.0, round(old_weapon_prod * 0.25, 1))
             city.inventory[Commodity.IRON_ORE.value] = max(1.0, round(city.inventory[Commodity.IRON_ORE.value] * 0.20, 1))
+            city.register_crisis("MINE_COLLAPSE", commodities=[Commodity.IRON_ORE.value, Commodity.TIMBER.value, Commodity.WEAPONS.value], until_day=day + 12)
             EconomyEngine.update_all_prices(city)
 
             evt = self.ledger.record_event(
@@ -588,7 +645,7 @@ class DominoEngine:
             iron_stock = city.inventory[Commodity.IRON_ORE.value]
             key = f"{cid}_iron_shortage"
 
-            if iron_stock < 5.0 and city.current_production[Commodity.WEAPONS.value] > 0:
+            if iron_stock < 12.0 and city.current_production[Commodity.WEAPONS.value] > 0:
                 self.condition_durations[key] = self.condition_durations.get(key, 0) + 1
             else:
                 self.condition_durations[key] = 0
@@ -608,6 +665,7 @@ class DominoEngine:
 
                 old_w_prod = city.current_production[Commodity.WEAPONS.value]
                 city.current_production[Commodity.WEAPONS.value] = 0.0
+                city.register_crisis("FORGE_SHUTDOWN", commodities=[Commodity.WEAPONS.value, Commodity.IRON_ORE.value], until_day=day + 12)
                 EconomyEngine.update_all_prices(city)
 
                 evt = self.ledger.record_event(
@@ -848,6 +906,8 @@ class DominoEngine:
 
                 drained_wealth = min(city.wealth, 150.0)
                 city.wealth = max(0.0, city.wealth - drained_wealth)
+                city.register_crisis("FAMINE", commodities=[Commodity.GRAIN.value, Commodity.FINE_FLOUR.value], until_day=day + 10)
+                EconomyEngine.update_all_prices(city)
 
                 # Increase danger on roads leading into this city
                 for r_id, road in self.world.roads.items():
@@ -1294,6 +1354,8 @@ class DominoEngine:
             for r in self.world.get_roads_from(city.city_id):
                 r.danger_level = max(0.15, round(r.danger_level - 0.20, 2))
 
+        city.clear_crisis("FAMINE")
+        city.clear_crisis("CROP_BLIGHT")
         EconomyEngine.update_all_prices(city)
 
         truth_msg = (
@@ -1377,6 +1439,10 @@ class DominoEngine:
             city.current_production[Commodity.WEAPONS.value] = city.base_production[Commodity.WEAPONS.value]
             restored_weapons = True
 
+        if restored_iron:
+            city.clear_crisis("MINE_COLLAPSE")
+        if restored_weapons:
+            city.clear_crisis("FORGE_SHUTDOWN")
         EconomyEngine.update_all_prices(city)
 
         parent_id = (
@@ -1721,15 +1787,15 @@ class DominoEngine:
         """
         generated_events: List[CausalEvent] = []
 
-        # 1. Procedural Root Shock
+        # 1. Procedural Major Economic Earthquake (every 12-18 days)
         if day >= self.next_shock_day:
             chosen_template = self._choose_root_template()
             if chosen_template:
                 root_evt = chosen_template.execute(self, day)
                 generated_events.append(root_evt)
                 self.shock_history.append(chosen_template.template_id)
-            # Schedule next root shock 5 to 8 days in the future
-            self.next_shock_day = day + self.rng.randint(5, 8)
+            # Schedule next Major Economic Earthquake 12 to 18 days in the future
+            self.next_shock_day = day + self.rng.randint(12, 18)
 
         # 2. Condition-Driven Consequence Rules
         for rule in self.consequence_rules:
@@ -1748,6 +1814,15 @@ class DominoEngine:
                     city.customs_posture = CustomsPosture.CUSTOMARY
 
         return generated_events
+
+    def trigger_earthquake(self, template_id: str, day: int) -> Optional[CausalEvent]:
+        """Manually triggers a specific Major Economic Earthquake template by ID."""
+        for tmpl in self.root_templates:
+            if tmpl.template_id == template_id:
+                evt = tmpl.execute(self, day)
+                self.shock_history.append(tmpl.template_id)
+                return evt
+        return None
 
     def _choose_root_template(self) -> Optional[RootShockTemplate]:
         if not self.root_templates:

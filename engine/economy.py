@@ -91,21 +91,40 @@ class EconomyEngine:
             raw_price_refined = ref_base * math.pow(ratio, 0.25)
             min_p = round(ref_base * 0.85, 2)
             max_p = round(ref_base * 1.45, 2)
-            return round(max(min_p, min(max_p, raw_price_refined)), 2)
+            # Enforce absolute crisis ceiling (<= 4.20x refined base_price) so no good ever exceeds 4.2x
+            ref_bp = city.base_prices.get(commodity, ref_base)
+            abs_cap = round(ref_bp * 4.20, 2)
+            return round(min(abs_cap, max(min_p, min(max_p, raw_price_refined))), 2)
 
         base_p = city.base_prices[commodity]
         target_inv = city.target_inventory[commodity]
         current_inv = max(1.0, inventory_level)
         gamma = city.elasticity[commodity]
         if hasattr(city, "has_civic_trait") and city.has_civic_trait(CivicTrait.BOOMTOWN_SPECULATORS):
-            gamma *= 1.4
+            gamma *= 1.25
 
         ratio = target_inv / current_inv
-        raw_price = base_p * math.pow(ratio, gamma)
 
-        # Clamping to reasonable low-fantasy bounds
-        min_p = round(base_p * 0.20, 2)
-        max_p = round(base_p * 5.00, 2)
+        # Two-Tier "Seasons of Fast and Feast" Clamping:
+        # - Peacetime Equilibrium: 0.60x - 1.75x base_price with gently moderated elasticity
+        #   so routine spatial spreads stay within a realistic 20%-45% band and bulk orders
+        #   retain smooth slippage instead of snapping abruptly to a flat ceiling.
+        # - Verified Crisis Scarcity Ceiling: 0.50x - 4.20x base_price ONLY during active Domino crisis
+        #   (FAMINE, MINE_COLLAPSE, FORGE_SHUTDOWN, SIEGE_EMBARGO, etc.) or severed river access!
+        in_crisis = hasattr(city, "has_active_crisis") and city.has_active_crisis(commodity)
+        if in_crisis:
+            # Amplify genuine scarcity during active disasters so windfalls cleanly reach 2.5x-4.2x
+            if ratio > 1.0:
+                raw_price = base_p * math.pow(ratio, max(gamma, 1.35)) * 1.35
+            else:
+                raw_price = base_p * math.pow(ratio, gamma)
+            min_p = round(base_p * 0.50, 2)
+            max_p = round(base_p * 4.20, 2)
+        else:
+            peacetime_gamma = gamma * 0.65
+            raw_price = base_p * math.pow(ratio, peacetime_gamma)
+            min_p = round(base_p * 0.60, 2)
+            max_p = round(base_p * 1.75, 2)
         return round(max(min_p, min(max_p, raw_price)), 2)
 
     @classmethod
@@ -225,10 +244,12 @@ class EconomyEngine:
         for road in world.roads.values():
             if getattr(road, "is_rural_spur", False):
                 continue
+            if hasattr(road, "is_passable") and not road.is_passable():
+                continue
 
             # Roads with high danger or ruinous quality suppress background merchant traffic
             safety_factor = max(0.0, 1.0 - road.danger_level)
-            traffic_factor = min(1.5, 0.4 + 0.1 * getattr(road, "traversals_this_month", 0))
+            traffic_factor = min(1.6, 0.55 + 0.1 * getattr(road, "traversals_this_month", 0))
             efficiency = road.road_quality * safety_factor * traffic_factor
 
             # Peddlers will not travel roads where risk exceeds reasonable commerce
@@ -253,16 +274,19 @@ class EconomyEngine:
 
                 spread = p_high - p_low
                 # Distance and transport overhead hurdle
-                overhead_hurdle = max(2.5, road.distance_days * 0.75)
+                overhead_hurdle = max(1.8, road.distance_days * 0.65)
 
-                if spread > overhead_hurdle and (p_high / max(0.1, p_low)) > 1.25:
+                if spread > overhead_hurdle and (p_high / max(0.1, p_low)) > 1.18:
                     surplus = max(0.0, low_city.inventory.get(c_name, 0.0) - 4.0)
                     if surplus <= 0.2:
                         continue
 
                     deficit = max(0.5, high_city.target_inventory[c_name] - (high_city.inventory.get(c_name, 0.0) * 0.7))
-                    max_transfer = (2.0 + 5.0 * efficiency)
-                    transfer_qty = min(surplus, deficit, max_transfer) * efficiency * 0.35
+                    max_transfer = (4.0 + 10.0 * efficiency)
+                    # During verified Domino crises, timid background peddlers hang back (0.15x trickle),
+                    # leaving physical Rival Captains and the Player to race in and break the crisis!
+                    crisis_damping = 0.15 if (hasattr(high_city, "has_active_crisis") and high_city.has_active_crisis(c_name)) else 1.0
+                    transfer_qty = min(surplus, deficit, max_transfer) * efficiency * 0.60 * crisis_damping
                     transfer_qty = round(transfer_qty, 2)
 
                     if transfer_qty >= 0.15:
@@ -303,6 +327,10 @@ class EconomyEngine:
         """
         old_price = city.current_prices[commodity]
 
+        # Unlock verified crisis scarcity ceiling for the disrupted commodity
+        if hasattr(city, "register_crisis"):
+            city.register_crisis("SUPPLY_SHOCK", commodities=[commodity], until_day=999, severity=1.0)
+
         # 1. Destroy/deplete local inventory from physical disaster
         if inventory_loss > 0:
             city.inventory[commodity] = max(0.0, city.inventory[commodity] - inventory_loss)
@@ -311,12 +339,12 @@ class EconomyEngine:
         city.current_production[commodity] += production_delta
 
         # 3. If inventory is still too plentiful to cause a natural price increase,
-        # adjust target inventory or clamp to ensure price strictly rises
+        # adjust inventory downwards to reflect scarcity (capped at 4.2x crisis ceiling)
         calculated_new_price = cls.calculate_price(city, commodity)
         if calculated_new_price <= old_price:
-            # Shift inventory downwards or adjust target inventory to reflect scarcity
             city.inventory[commodity] = max(1.0, city.inventory[commodity] * 0.65)
-            calculated_new_price = max(round(old_price * 1.15, 2), cls.calculate_price(city, commodity))
+            max_crisis_p = round(city.base_prices[commodity] * 4.20, 2)
+            calculated_new_price = min(max_crisis_p, max(round(old_price * 1.15, 2), cls.calculate_price(city, commodity)))
 
         new_price = calculated_new_price
         city.current_prices[commodity] = new_price

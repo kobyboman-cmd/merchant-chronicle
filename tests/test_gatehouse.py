@@ -25,6 +25,8 @@ from engine.gatehouse import (
     GatehouseEngine,
     CustomsDeclaration,
     GatehouseInspection,
+    CargoPackingProfile,
+    calculate_cargo_obfuscation,
     ReeveEncounter,
     RuinScavengeCheck,
 )
@@ -250,7 +252,10 @@ class TestGatehouseCustoms(unittest.TestCase):
         LAX, CUSTOMARY, and CRACKDOWN postures, and trait modifications.
         """
         town = self.world.get_city("kraghold")
-        self.player.inventory[Commodity.WEAPONS.value] = 20.0  # heavy cargo (weight = 60 stone)
+        # Standard two-commodity neutral load (10 Grain + 10 Iron Ore = 20 stone -> 0% packing modifier)
+        self.player.inventory = {c.value: 0.0 for c in Commodity}
+        self.player.inventory[Commodity.GRAIN.value] = 10.0
+        self.player.inventory[Commodity.IRON_ORE.value] = 10.0
         cargo_weight = self.player.get_inventory_weight()
 
         # 1. 100% Full Declaration is ALWAYS 0% audit risk under any posture
@@ -259,7 +264,7 @@ class TestGatehouseCustoms(unittest.TestCase):
         prob_100, _ = insp_crack.calculate_audit_probability(CustomsDeclaration.FULL_100, cargo_weight, self.player.mercenaries)
         self.assertEqual(prob_100, 0.0)
 
-        # 2. 70% Declaration under CUSTOMARY is low (~10%), but spikes under CRACKDOWN (>= 45%)
+        # 2. 70% Declaration under CUSTOMARY is low (~5%), but spikes under CRACKDOWN (>= 45%)
         town.customs_posture = CustomsPosture.CUSTOMARY
         insp_cust = GatehouseEngine.assess_arrival(town, self.player, self.player.inventory, day=1)
         prob_70_cust, _ = insp_cust.calculate_audit_probability(CustomsDeclaration.CUSTOMARY_70, cargo_weight, self.player.mercenaries)
@@ -287,6 +292,168 @@ class TestGatehouseCustoms(unittest.TestCase):
         prob_nerv, _ = insp_crack.calculate_audit_probability(CustomsDeclaration.AGGRESSIVE_40, cargo_weight, self.player.mercenaries)
         # Smuggler (-0.15) and Nervous (+0.15) cancel out
         self.assertAlmostEqual(prob_nerv, prob_40_crack, places=2)
+
+    def test_cargo_homogeneity_vs_mixed_manifest_inspection_probability(self):
+        """
+        Verify a wagon carrying 50 units of a single commodity has significantly higher
+        inspection probability on 70% and 40% declarations than an equal-weight wagon
+        split evenly across 3 commodities.
+        """
+        town = self.world.get_city("kraghold")
+        town.customs_posture = CustomsPosture.CUSTOMARY
+        self.player.mercenaries = []
+
+        # Case A: 50 stone of a single commodity (100% Grain — Homogeneous)
+        self.player.inventory = {c.value: 0.0 for c in Commodity}
+        self.player.inventory[Commodity.GRAIN.value] = 50.0
+        wt_mono = self.player.get_inventory_weight()
+        prof_mono = calculate_cargo_obfuscation(self.player)
+        self.assertEqual(prof_mono.homogeneity_category, "HOMOGENEOUS")
+        self.assertAlmostEqual(prof_mono.homogeneity_mod_70, 0.12, places=3)
+        self.assertAlmostEqual(prof_mono.homogeneity_mod_40, 0.30, places=3)
+
+        insp_mono = GatehouseEngine.assess_arrival(town, self.player, self.player.inventory, day=1)
+        p70_mono, det70_mono = insp_mono.calculate_audit_probability(CustomsDeclaration.CUSTOMARY_70, wt_mono, [])
+        p40_mono, det40_mono = insp_mono.calculate_audit_probability(CustomsDeclaration.AGGRESSIVE_40, wt_mono, [])
+
+        # Case B: Equal 50 stone split across 3 commodities (20 Grain, 15 Timber, 15 Iron Ore — Mixed Manifest)
+        self.player.inventory = {c.value: 0.0 for c in Commodity}
+        self.player.inventory[Commodity.GRAIN.value] = 20.0
+        self.player.inventory[Commodity.TIMBER.value] = 15.0
+        self.player.inventory[Commodity.IRON_ORE.value] = 15.0
+        wt_mixed = self.player.get_inventory_weight()
+        self.assertAlmostEqual(wt_mono, wt_mixed, places=2)
+
+        prof_mixed = calculate_cargo_obfuscation(self.player)
+        self.assertEqual(prof_mixed.homogeneity_category, "MIXED_MANIFEST")
+        self.assertAlmostEqual(prof_mixed.homogeneity_mod_70, -0.15, places=3)
+        self.assertAlmostEqual(prof_mixed.homogeneity_mod_40, -0.15, places=3)
+
+        insp_mixed = GatehouseEngine.assess_arrival(town, self.player, self.player.inventory, day=1)
+        p70_mixed, det70_mixed = insp_mixed.calculate_audit_probability(CustomsDeclaration.CUSTOMARY_70, wt_mixed, [])
+        p40_mixed, det40_mixed = insp_mixed.calculate_audit_probability(CustomsDeclaration.AGGRESSIVE_40, wt_mixed, [])
+
+        # Monoculture load must have significantly higher audit risk than equal-weight 3-good load!
+        self.assertGreater(p70_mono, p70_mixed)
+        self.assertGreater(p40_mono, p40_mixed)
+        # On 40% CUSTOMARY (base 0.40 + axle 0.10 = 0.50): mono = 0.80, mixed = 0.35 (diff = 0.45!)
+        self.assertAlmostEqual(p40_mono - p40_mixed, 0.45, places=2)
+        self.assertAlmostEqual(det70_mono["packing_modifier"], 0.12, places=3)
+        self.assertAlmostEqual(det70_mixed["packing_modifier"], -0.15, places=3)
+
+    def test_bulky_cover_cargo_masking_high_tariff_goods(self):
+        """
+        Verify carrying >= 35% weight in bulky staples (Grain/Timber/Seasoned Planks) alongside
+        Salt/Spice or Weapons reduces inspection probability compared to carrying pure Salt/Spice
+        or Weapons of equal weight (both at Town Gatehouses and Border Gates).
+        """
+        town = self.world.get_city("kraghold")
+        town.customs_posture = CustomsPosture.CUSTOMARY
+        self.player.mercenaries = []
+
+        # Case A: Pure unmasked high-tariff load (20 Salt/Spice + 20 Weapons = 40 stone, 0% bulky cover)
+        self.player.inventory = {c.value: 0.0 for c in Commodity}
+        self.player.inventory[Commodity.SALT_SPICE.value] = 20.0
+        self.player.inventory[Commodity.WEAPONS.value] = 20.0
+        wt_unmasked = self.player.get_inventory_weight()
+        prof_unmasked = calculate_cargo_obfuscation(self.player)
+        self.assertEqual(prof_unmasked.cover_category, "UNMASKED_HIGH_TARIFF")
+        self.assertAlmostEqual(prof_unmasked.cover_mod, 0.10, places=3)
+
+        insp_unmasked = GatehouseEngine.assess_arrival(town, self.player, self.player.inventory, day=1)
+        p70_unmasked, _ = insp_unmasked.calculate_audit_probability(CustomsDeclaration.CUSTOMARY_70, wt_unmasked, [])
+        p40_unmasked, _ = insp_unmasked.calculate_audit_probability(CustomsDeclaration.AGGRESSIVE_40, wt_unmasked, [])
+
+        # Case B: Equal 40 stone with >= 35% Bulky Staple Dunnage covering Salt/Spice & Weapons
+        # (10 Salt/Spice + 10 Weapons + 20 Grain = 40 stone -> 50% bulky cover, 3 distinct goods <= 60%)
+        self.player.inventory = {c.value: 0.0 for c in Commodity}
+        self.player.inventory[Commodity.SALT_SPICE.value] = 10.0
+        self.player.inventory[Commodity.WEAPONS.value] = 10.0
+        self.player.inventory[Commodity.GRAIN.value] = 20.0
+        wt_covered = self.player.get_inventory_weight()
+        self.assertAlmostEqual(wt_unmasked, wt_covered, places=2)
+
+        prof_covered = calculate_cargo_obfuscation(self.player)
+        self.assertEqual(prof_covered.cover_category, "COVER_LAYERED")
+        self.assertAlmostEqual(prof_covered.cover_mod, -0.15, places=3)
+        self.assertIn("masking", prof_covered.label.lower())
+
+        insp_covered = GatehouseEngine.assess_arrival(town, self.player, self.player.inventory, day=1)
+        p70_covered, _ = insp_covered.calculate_audit_probability(CustomsDeclaration.CUSTOMARY_70, wt_covered, [])
+        p40_covered, _ = insp_covered.calculate_audit_probability(CustomsDeclaration.AGGRESSIVE_40, wt_covered, [])
+
+        self.assertLess(p70_covered, p70_unmasked)
+        self.assertLess(p40_covered, p40_unmasked)
+
+        # Also verify pure single-good Salt/Spice (40 stone) has even higher risk than covered 2-good (20 Salt + 20 Timber)
+        self.player.inventory = {c.value: 0.0 for c in Commodity}
+        self.player.inventory[Commodity.SALT_SPICE.value] = 40.0
+        insp_pure_spice = GatehouseEngine.assess_arrival(town, self.player, self.player.inventory, day=1)
+        p40_pure_spice, _ = insp_pure_spice.calculate_audit_probability(CustomsDeclaration.AGGRESSIVE_40, 40.0, [])
+
+        self.player.inventory = {c.value: 0.0 for c in Commodity}
+        self.player.inventory[Commodity.SALT_SPICE.value] = 20.0
+        self.player.inventory[Commodity.TIMBER.value] = 20.0
+        insp_timber_cover = GatehouseEngine.assess_arrival(town, self.player, self.player.inventory, day=1)
+        p40_timber_cover, det_tc = insp_timber_cover.calculate_audit_probability(CustomsDeclaration.AGGRESSIVE_40, 40.0, [])
+        self.assertEqual(det_tc["cover_modifier"], -0.15)
+        self.assertLess(p40_timber_cover, p40_pure_spice)
+
+        # Verify Border Gate smuggling risk drops when contraband (Weapons) is covered by Grain & Timber!
+        gate = self.world.get_city("gate_high_march")  # Martial Law banning Weapons
+        self.player.inventory = {c.value: 0.0 for c in Commodity}
+        self.player.inventory[Commodity.WEAPONS.value] = 20.0
+        b_insp_exposed = GatehouseEngine.assess_border_crossing(gate, self.world, self.player, day=2)
+        risk_exposed, _ = b_insp_exposed.calculate_smuggling_detection_risk(self.player)
+
+        self.player.inventory = {c.value: 0.0 for c in Commodity}
+        self.player.inventory[Commodity.WEAPONS.value] = 10.0
+        self.player.inventory[Commodity.GRAIN.value] = 15.0
+        self.player.inventory[Commodity.TIMBER.value] = 15.0
+        b_insp_layered = GatehouseEngine.assess_border_crossing(gate, self.world, self.player, day=2)
+        risk_layered, b_det = b_insp_layered.calculate_smuggling_detection_risk(self.player)
+        self.assertLess(risk_layered, risk_exposed)
+        self.assertEqual(b_det["packing_profile"]["cover_category"], "COVER_LAYERED")
+
+    def test_packing_profile_logged_in_gate_accepted_and_audit_caught_events(self):
+        """
+        Verify packing_profile metadata is recorded on both GATE_DECLARATION_ACCEPTED
+        and CUSTOMS_AUDIT_CAUGHT events for the Monthly Chronicler.
+        """
+        town = self.world.get_city("kraghold")
+        town.customs_posture = CustomsPosture.CUSTOMARY
+        self.player.mercenaries = []
+
+        # 1. Layered cover cargo passing a 70% declaration -> GATE_DECLARATION_ACCEPTED with packing_profile
+        self.player.inventory = {c.value: 0.0 for c in Commodity}
+        self.player.inventory[Commodity.SALT_SPICE.value] = 10.0
+        self.player.inventory[Commodity.GRAIN.value] = 15.0
+        self.player.inventory[Commodity.TIMBER.value] = 15.0
+        insp_pass = GatehouseEngine.assess_arrival(town, self.player, self.player.inventory, day=3)
+        with patch("random.random", return_value=0.99):
+            res_pass = insp_pass.resolve_declaration(
+                self.player, town, self.ledger, day=3, declaration=CustomsDeclaration.CUSTOMARY_70
+            )
+        self.assertFalse(res_pass["caught"])
+        self.assertEqual(res_pass["packing_profile"]["profile_code"], "LAYERED_MIXED_CARGO")
+        acc_events = [e for e in self.ledger.get_all_events() if e.event_type == "GATE_DECLARATION_ACCEPTED"]
+        self.assertEqual(len(acc_events), 1)
+        self.assertEqual(acc_events[0].mechanical_delta["packing_profile"]["profile_code"], "LAYERED_MIXED_CARGO")
+
+        # 2. Uniform single-good load caught on 40% declaration -> CUSTOMS_AUDIT_CAUGHT with packing_profile
+        self.player.inventory = {c.value: 0.0 for c in Commodity}
+        self.player.inventory[Commodity.GRAIN.value] = 50.0
+        insp_fail = GatehouseEngine.assess_arrival(town, self.player, self.player.inventory, day=4)
+        with patch("random.random", return_value=0.0):
+            res_fail = insp_fail.resolve_declaration(
+                self.player, town, self.ledger, day=4, declaration=CustomsDeclaration.AGGRESSIVE_40
+            )
+        self.assertTrue(res_fail["caught"])
+        self.assertEqual(res_fail["packing_profile"]["profile_code"], "UNIFORM_SINGLE_GOOD")
+        caught_events = [e for e in self.ledger.get_all_events() if e.event_type == "CUSTOMS_AUDIT_CAUGHT"]
+        self.assertEqual(len(caught_events), 1)
+        self.assertEqual(caught_events[0].mechanical_delta["packing_profile"]["profile_code"], "UNIFORM_SINGLE_GOOD")
+        self.assertIn("uniform", caught_events[0].truth_summary.lower())
 
     def test_audit_failure_fine_cargo_confiscation_and_chronicler(self):
         """

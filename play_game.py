@@ -43,6 +43,9 @@ from engine.models import (
     WeatherType,
     CaravanPace,
     WagonUpgrade,
+    DraftAnimalType,
+    AnimalHealthStatus,
+    DRAFT_ANIMAL_PROFILES,
     ActiveScoutMission,
     SubordinateRelation,
     RuralFacilityType,
@@ -52,6 +55,7 @@ from engine.models import (
 )
 from engine.simulation import SimulationEngine
 from engine.economy import EconomyEngine
+from engine.speculation import ActiveTownFever
 from engine.mercenaries import (
     Mercenary,
     MercenaryTrait,
@@ -59,6 +63,12 @@ from engine.mercenaries import (
     calculate_mercenary_overhead,
 )
 from engine.crises import RoadCrisis, resolve_road_crisis
+from engine.rivals import (
+    RivalCaptain,
+    RivalArchetype,
+    RoadEncounter,
+    resolve_road_encounter,
+)
 from engine.gatehouse import (
     GatehouseEngine,
     CustomsDeclaration,
@@ -163,6 +173,27 @@ class MerchantGameCLI:
 
         extra_line = ("\n" + " | ".join(extras)) if extras else ""
 
+        da = getattr(self.player, "draft_animal", None)
+        draft_line = ""
+        if da:
+            st_col = "green" if da.stamina >= 50.0 else ("yellow" if da.stamina >= 25.0 else "red")
+            sh_col = "green" if da.shoe_condition >= 50.0 else ("yellow" if da.shoe_condition >= 25.0 else "red")
+            da_tags = []
+            if da.is_well_fed(self.engine.current_day):
+                da_tags.append("[bold green]Well-Fed +10%[/bold green]")
+            if da.thrown_shoe:
+                da_tags.append("[bold red]THROWN SHOE -15%[/bold red]")
+            if da.health_status == AnimalHealthStatus.FOOTSORE:
+                da_tags.append("[bold yellow]FOOTSORE -30%[/bold yellow]")
+            elif da.health_status == AnimalHealthStatus.LAME:
+                da_tags.append("[bold red]LAME -45%[/bold red]")
+            da_tag_str = (" " + " ".join(da_tags)) if da_tags else ""
+            draft_line = (
+                f"\nDraft: [bold]{da.name}[/bold] ({da.animal_type.value}) | "
+                f"Stamina: [{st_col}]{da.stamina:.0f}%[/{st_col}] | "
+                f"Shoes: [{sh_col}]{da.shoe_condition:.0f}%[/{sh_col}]{da_tag_str}"
+            )
+
         header_text = (
             f"[bold cyan]Day {self.engine.current_day:02d}[/bold cyan] | "
             f"Location: {curr_loc_str}\n"
@@ -170,6 +201,7 @@ class MerchantGameCLI:
             f"Cargo: [bold]{self.player.get_inventory_weight():.1f}/{self.player.capacity:.0f} stone[/bold] | "
             f"Wagon: [bold {w_style}]{w_cond:.1f}%{w_status}[/bold {w_style}]{upg_str}{scout_str}\n"
             f"Retinue: [bold magenta]{len(self.player.mercenaries)} swords[/bold magenta] (Upkeep: {overhead:.1f}g/day)"
+            f"{draft_line}"
             f"{extra_line}"
         )
         console.print(Panel(header_text, title="[bold]THE MERCHANT CHRONICLE[/bold]", border_style="cyan"))
@@ -269,6 +301,39 @@ class MerchantGameCLI:
             self.render_inventory()
 
             console.print(f"\n[italic dim]{city.title_desc}[/italic dim]")
+            if hasattr(city, "has_active_crisis") and city.has_active_crisis():
+                crises_list = list(city.active_crises.keys())
+                if city.is_river_severed and "SEVERED_BRIDGE" not in crises_list:
+                    crises_list.append("SEVERED_BRIDGE")
+                console.print(
+                    f"[bold red]⚠ SEASON OF FEAST (ACTIVE CRISIS):[/bold red] {', '.join(crises_list)} — "
+                    f"Severe scarcity pricing active until trade equalizes supply!"
+                )
+            # Visible In-City Rival Captains parked in square or drinking ruined at tavern
+            rivals_here = [
+                r for r in getattr(self.engine, "caravans", [])
+                if (getattr(r, "current_city", None) == city.city_id and getattr(r, "status", "ACTIVE") != "BANKRUPT")
+                or getattr(r, "bankrupt_tavern_city_id", None) == city.city_id
+            ]
+            if rivals_here:
+                rival_snippets = []
+                for rv in rivals_here:
+                    st = rv.get_standing_label() if hasattr(rv, "get_standing_label") else "NEUTRAL"
+                    st_col = "bold red" if st == "BITTER_RIVAL" else ("bold green" if st == "RESPECTED_PEER" else "yellow")
+                    w_txt = f"{getattr(rv, 'wagon_count', 1)} Wagon" + ("s" if getattr(rv, "wagon_count", 1) != 1 else "")
+                    act_txt = rv.get_square_status_tag() if hasattr(rv, "get_square_status_tag") else "In Port"
+                    rival_snippets.append(f"[{st_col}]{getattr(rv, 'captain_name', rv.name)}[/{st_col}] ({w_txt} — {act_txt})")
+                console.print("[bold cyan]Parked in Square:[/bold cyan] " + " | ".join(rival_snippets))
+                # Bitter rival mercenary poaching check (max once every 5 days)
+                for rv in rivals_here:
+                    if hasattr(rv, "is_bitter_rival") and rv.is_bitter_rival() and (self.engine.current_day - getattr(rv, "last_poach_day", -99)) >= 5:
+                        rec_pool = self.city_recruits.get(city.city_id, [])
+                        if len(rec_pool) > 1:
+                            poached = rec_pool.pop(0)
+                            rv.last_poach_day = self.engine.current_day
+                            rv.guards += 1
+                            console.print(f"[bold red]⚠ Bitter Rival Sabotage:[/bold red] {rv.captain_name} outbid you at the barracks and poached {poached.name}!")
+
             if getattr(city, "subordinate_relation", SubordinateRelation.NONE) == SubordinateRelation.DEBT_BOUND_SATELLITE:
                 disc_pct = int(round(getattr(city, "hard_coin_discount_rate", 0.40) * 100))
                 console.print(
@@ -279,6 +344,16 @@ class MerchantGameCLI:
             elif getattr(city, "subordinate_relation", SubordinateRelation.NONE) == SubordinateRelation.FIXED_TREATY_VILLAGE:
                 console.print(
                     "[bold cyan]✦ Fixed-Treaty Satellite Pact:[/bold cyan] Staple prices are locked by ancestral charter with the parent town."
+                )
+
+            active_fever: Optional[ActiveTownFever] = (
+                self.engine.fever_manager.get_active_fever(city.city_id)
+                if hasattr(self.engine, "fever_manager") else None
+            )
+            if active_fever:
+                rem_days = max(0, active_fever.expiry_day - self.engine.current_day)
+                console.print(
+                    f"[bold magenta]✦ TOWN FEVER ({rem_days}d left): {active_fever.title}[/bold magenta] — {active_fever.subtitle}"
                 )
 
             console.print("\n[bold yellow]What is your next enterprise?[/bold yellow]")
@@ -296,6 +371,14 @@ class MerchantGameCLI:
                 console.print(f"  [7] The Counting-House, Chancery & Town Hall ({hall_desc})")
             console.print("  [8] The Wheelwright's Yard & City Layover (Wagon Repairs, Upgrades, & Productive Lays)")
 
+            has_livery = (city.tier != SettlementTier.ABANDONED_RUIN)
+            if has_livery:
+                console.print("  [L] Livery Stable, Farrier & Horse-Fair (Rest Draft Team, Iron Shoes, Swap Team)")
+
+            if active_fever:
+                rem_days = max(0, active_fever.expiry_day - self.engine.current_day)
+                console.print(f"  [F] [bold magenta]Town Fever Exchange:[/bold magenta] {active_fever.title} ({rem_days}d left)")
+
             has_facility = getattr(city, "facility_type", RuralFacilityType.NONE) != RuralFacilityType.NONE
             if has_facility:
                 fee, is_urban = EconomyEngine.calculate_refining_fee(city)
@@ -308,6 +391,10 @@ class MerchantGameCLI:
             valid_choices = ["1", "2", "3", "4", "5", "6", "8", "w", "W", "m", "M", "q", "Q"]
             if has_chancery_or_hall:
                 valid_choices.extend(["7", "g", "G"])
+            if has_livery:
+                valid_choices.extend(["l", "L"])
+            if active_fever:
+                valid_choices.extend(["f", "F"])
             if has_facility:
                 valid_choices.extend(["p", "P"])
 
@@ -330,6 +417,10 @@ class MerchantGameCLI:
                 self.counting_house_menu()
             elif choice in ("8", "w", "W"):
                 self.wheelwright_menu()
+            elif choice in ("l", "L") and has_livery:
+                self.livery_stable_menu()
+            elif choice in ("f", "F") and active_fever:
+                self.town_fever_menu(active_fever)
             elif choice in ("p", "P") and has_facility:
                 self.rural_processing_menu(city)
             elif choice in ("m", "M"):
@@ -479,6 +570,15 @@ class MerchantGameCLI:
             contra_disp = "[green]No active bans[/green]"
 
         risk, _ = inspection.calculate_smuggling_detection_risk(self.player)
+        pack_prof = inspection.packing_profile or GatehouseEngine.calculate_cargo_obfuscation(
+            self.player, contraband_goods=inspection.contraband_rules
+        )
+        if pack_prof.mod_border_smuggle < 0:
+            pack_disp = f"[green]{pack_prof.label}[/green]"
+        elif pack_prof.mod_border_smuggle > 0:
+            pack_disp = f"[yellow]{pack_prof.label}[/yellow]"
+        else:
+            pack_disp = f"[dim]{pack_prof.label}[/dim]"
 
         console.print(Panel(
             f"[bold yellow]BORDER WARDEN DOCUMENT & CARGO INSPECTION[/bold yellow]\n"
@@ -486,7 +586,8 @@ class MerchantGameCLI:
             f"  1. Salvus Conductus Visa: {visa_disp}\n"
             f"  2. Guild Surety Vouch:    {surety_disp}\n"
             f"  3. Contraband Cargo Scan: {contra_disp}\n"
-            f"  4. Realm Standing:        {'[red]HOSTILE[/red]' if inspection.realm_standing < 0 else '[green]Acceptable[/green]'}",
+            f"  4. Realm Standing:        {'[red]HOSTILE[/red]' if inspection.realm_standing < 0 else '[green]Acceptable[/green]'}\n"
+            f"  5. Wagon Packing Profile: {pack_disp}",
             title=f"Papers, Please — {gate_city.name}",
             border_style="yellow",
         ))
@@ -855,12 +956,20 @@ class MerchantGameCLI:
                 if m.origin_city_id == city.city_id and m.status == "EN_ROUTE"
             ]
 
+            rivals_in_town = [
+                r for r in getattr(self.engine, "caravans", [])
+                if (getattr(r, "current_city", None) == city.city_id and getattr(r, "status", "ACTIVE") != "BANKRUPT")
+                or getattr(r, "bankrupt_tavern_city_id", None) == city.city_id
+            ]
+
             console.print("\n[bold]Tavern Inquiries & Outland Expeditions:[/bold]")
             console.print("  [1] Buy a round of ale for traveling teamsters (Cost: 5g) -> Gather Road Gossip")
             console.print("  [2] Tier 1 Market Inquiry (Cost: 15g) -> Uncover local price shocks & immediate causes")
             console.print("  [3] Tier 2 Deep Forensic Inquiry (Cost: 40g) -> Bribe clerks & cross-reference toll manifests")
             if undiscovered_leads:
                 console.print(f"  [4] Scout Off-Road Rural Satellite Villages & Mills ({len(undiscovered_leads)} lead(s) around {city.name})")
+            if rivals_in_town:
+                console.print(f"  [R] Approach Rival Merchant Captains in Town ({len(rivals_in_town)} captain(s) here — Size up, Gossip, or Trade)")
             if active_scouts:
                 console.print(f"      [dim yellow]Notice: {len(active_scouts)} outrider party(ies) currently surveying rural lanes.[/dim yellow]")
             console.print("  [B] Return to city square")
@@ -868,10 +977,16 @@ class MerchantGameCLI:
             valid_choices = ["1", "2", "3", "b", "B"]
             if undiscovered_leads:
                 valid_choices.append("4")
+            if rivals_in_town:
+                valid_choices.extend(["r", "R"])
 
             choice = Prompt.ask("\nChoose an option", choices=valid_choices, default="b")
             if choice.lower() == "b":
                 break
+
+            if choice.lower() == "r" and rivals_in_town:
+                self.tavern_rival_menu(city, rivals_in_town)
+                continue
 
             if choice == "1":
                 success, summary, reports = self.player.gather_road_gossip(self.world, self.engine.current_day, cost=5.0)
@@ -1143,11 +1258,15 @@ class MerchantGameCLI:
                 console.print("  [9] Town Hall Auction — 15-Day Municipal Tax-Farm Lease (Speculative Yield)")
                 valid_choices.append("9")
 
+            console.print("  [L] Regional Merchant Standings (Leaderboard of Rival Captains & Fleet Worth)")
+            valid_choices.extend(["l", "L"])
             console.print("  [R] Return to City Square")
 
             sub_choice = Prompt.ask("\nSelect service", choices=valid_choices, default="r").lower()
             if sub_choice == "r":
                 break
+            elif sub_choice == "l":
+                self._handle_merchant_standings()
             elif sub_choice == "1" and guild:
                 self._handle_guild_deposit(guild)
             elif sub_choice == "2" and guild:
@@ -1528,8 +1647,34 @@ class MerchantGameCLI:
         elif pace_pick == "3":
             chosen_pace = CaravanPace.CAUTIOUS
 
+        # Draft Animal & Active Town Fever Warnings
+        da = getattr(self.player, "draft_animal", None)
+        if da and (da.stamina < 25.0 or da.thrown_shoe or da.health_status != AnimalHealthStatus.SOUND):
+            console.print(
+                f"[bold yellow]⚠ Stable Warning:[/bold yellow] {da.name} is {da.health_status.value} "
+                f"(Stamina: {da.stamina:.0f}%, Shoes: {da.shoe_condition:.0f}%"
+                + (", Thrown Shoe!" if da.thrown_shoe else "")
+                + "). Consider resting at the Livery Stable before hitting the road."
+            )
+
+        active_fever = (
+            self.engine.fever_manager.get_active_fever(city.city_id)
+            if hasattr(self.engine, "fever_manager") else None
+        )
+        if active_fever and active_fever.has_open_player_position():
+            console.print(
+                f"[bold red]⚠ Town Fever Warning:[/bold red] You still hold open local positions in "
+                f"'{active_fever.title}'. Departing town will close/liquidate them at a gate curb-side discount!"
+            )
+
         confirm = Confirm.ask(f"Depart {city.name} for {dest_name} along {road.name} at {chosen_pace.value} pace?")
         if confirm:
+            if active_fever and active_fever.has_open_player_position():
+                dep_msg = active_fever.on_player_depart_city(
+                    self.player, self.world, self.ledger, self.engine.current_day
+                )
+                if dep_msg:
+                    console.print(f"[yellow]{dep_msg}[/yellow]")
             self.player.start_travel(target_cid, self.world, self.engine.current_day, pace=chosen_pace)
             return True
         return False
@@ -1563,9 +1708,13 @@ class MerchantGameCLI:
             # Step 1 day
             telemetry = self.engine.step_one_day(skip_crisis_check=False)
             crisis: Optional[RoadCrisis] = telemetry.get("road_crisis")
+            road_encounter: Optional[RoadEncounter] = telemetry.get("road_encounter")
 
             if crisis:
                 self.handle_interactive_road_crisis(crisis, road)
+
+            if road_encounter:
+                self.handle_interactive_road_encounter(road_encounter)
 
             if getattr(self.player, "stranded_breakdown", None):
                 self.handle_interactive_breakdown(road)
@@ -1781,9 +1930,17 @@ class MerchantGameCLI:
             console.print(toll_table)
 
             pass_str = " [green](Safe-Conduct 50% Active)[/green]" if inspection.has_safe_conduct else ""
+            pack_prof = GatehouseEngine.calculate_cargo_obfuscation(self.player)
+            if pack_prof.mod_70 < 0:
+                pack_style = "green"
+            elif pack_prof.mod_70 > 0:
+                pack_style = "yellow"
+            else:
+                pack_style = "dim"
             console.print(Panel(
                 f"[bold]Total Nominal Gate Duty:[/bold] [bold yellow]{inspection.effective_nominal_toll:.1f}g[/bold yellow]{pass_str}\n"
                 f"[bold]Known Customs Posture:[/bold] {posture_display}\n"
+                f"[bold]Packing Profile:[/bold] [{pack_style}]{pack_prof.label}[/{pack_style}]\n"
                 f"[dim]Wagon Cargo Weight: {self.player.get_inventory_weight():.1f} stone | Your Purse: {self.player.gold:.1f}g[/dim]",
                 title=f"Customs Assessment - {dest_city.name}",
                 border_style="yellow",
@@ -1882,12 +2039,13 @@ class MerchantGameCLI:
             if action in ["1", "2", "3"]:
                 decl = CustomsDeclaration.FULL_100 if action == "1" else (CustomsDeclaration.CUSTOMARY_70 if action == "2" else CustomsDeclaration.AGGRESSIVE_40)
                 res = inspection.resolve_declaration(self.player, dest_city, self.ledger, self.engine.current_day, decl)
+                pack_note_str = f"\n[italic cyan]{res['packing_note']}[/italic cyan]" if res.get("packing_note") else ""
                 if not res.get("caught"):
                     console.print(Panel(
                         f"[bold green]CUSTOMS CLEARANCE GRANTED![/bold green]\n\n"
                         f"The customs sergeant stamped your manifest under {decl.value} declaration.\n"
                         f"Paid [bold yellow]{res.get('paid_gold', 0):.1f}g[/bold yellow] duty into the city treasury.\n"
-                        f"The heavy iron portcullis raises and your wagons enter {dest_city.name}.",
+                        f"The heavy iron portcullis raises and your wagons enter {dest_city.name}.{pack_note_str}",
                         title="Gatehouse Passed",
                         border_style="green",
                     ))
@@ -1896,7 +2054,7 @@ class MerchantGameCLI:
                     confisc_str = ", ".join([f"{q:.1f} {c}" for c, q in res.get("confiscated", {}).items()]) if res.get("confiscated") else "None"
                     console.print(Panel(
                         f"[bold red]CUSTOMS AUDIT TRIGGERED: UNDER-DECLARATION CAUGHT![/bold red]\n\n"
-                        f"Guards unhitched the wagons and weighed the axles. The manifest discrepancy was uncovered!\n"
+                        f"Guards unhitched the wagons and weighed the axles. The manifest discrepancy was uncovered!{pack_note_str}\n"
                         f"Evaded Tariff: [yellow]{res.get('evaded_duty', 0):.1f}g[/yellow] | Punitive Fine (1.5x): [red]{res.get('punitive_fine', 0):.1f}g[/red]\n"
                         f"Total Penalty: [bold red]{res.get('total_due', 0):.1f}g[/bold red]\n"
                         f"Cash Paid: {res.get('paid_cash', 0):.1f}g | Confiscated Cargo: {confisc_str}{blind_msg}",
@@ -1952,6 +2110,227 @@ class MerchantGameCLI:
                         border_style="green",
                     ))
                     Prompt.ask("Press Enter to re-evaluate your gate declaration")
+
+    def tavern_rival_menu(self, city: City, rivals_here: List[RivalCaptain]):
+        """Interactive face-to-face tavern conversation & direct wagon-to-wagon trading with Rival Captains."""
+        while True:
+            console.clear()
+            self.render_header()
+            console.print(Panel(f"[bold yellow]RIVAL MERCHANT CAPTAINS IN {city.name.upper()}[/bold yellow]", border_style="yellow"))
+            for idx, rv in enumerate(rivals_here, 1):
+                st = rv.get_standing_label()
+                st_col = "bold red" if st == "BITTER_RIVAL" else ("bold green" if st == "RESPECTED_PEER" else "yellow")
+                status_tag = "[red]BANKRUPT — Drinking at Bar[/red]" if rv.status == "BANKRUPT" else f"[cyan]{rv.wagon_count} Wagon(s) • {rv.archetype.value}[/cyan]"
+                console.print(
+                    f"  [{idx}] [bold]{rv.captain_name}[/bold] ({rv.name}) — {status_tag} | "
+                    f"Standing: [{st_col}]{st} ({rv.player_relation:+d})[/{st_col}]"
+                )
+            console.print("  [0] Step back to the tavern hearth")
+            pick = Prompt.ask("Select captain to approach", choices=[str(i) for i in range(len(rivals_here) + 1)], default="0")
+            if pick == "0":
+                return
+
+            rv = rivals_here[int(pick) - 1]
+            grudge_lines = "\n".join([f"    • [red]{g.reason}[/red]" for g in rv.grudges[-3:]]) or "    • [dim]None recorded[/dim]"
+            coup_lines = "\n".join([f"    • [green]{c}[/green]" for c in rv.recent_coups[-2:]]) or "    • [dim]Quiet season so far[/dim]"
+            console.print(Panel(
+                f"[bold yellow]{rv.captain_name}[/bold yellow] — [bold]{rv.name}[/bold]\n"
+                f"Archetype: [cyan]{rv.archetype.value}[/cyan] | Traits: {', '.join(rv.personality_traits)}\n"
+                f"Past History: [italic]{rv.past_history}[/italic]\n"
+                f"Caravan Banner: {rv.banner_impression}\n"
+                f"Fleet: {rv.wagon_count} wagon(s) ({rv.capacity:.0f} stone) | Escort: {rv.guards} swords | Est. Worth: {rv.estimate_net_worth(self.world):.0f}g\n"
+                f"Relation: {rv.player_relation:+d} ({rv.get_standing_label()})\n"
+                f"Grudges Against Lawrence:\n{grudge_lines}\n"
+                f"Recent Coups:\n{coup_lines}",
+                title="Merchant Dossier",
+                border_style="gold1",
+            ))
+
+            if rv.status == "BANKRUPT":
+                console.print("  [1] Buy the ruined captain a spiced wine (10g) -> Hear honest market & crisis tips")
+                console.print("  [0] Leave them to their cup")
+                act = Prompt.ask("Action", choices=["1", "0"], default="0")
+                if act == "1":
+                    if self.player.gold >= 10.0:
+                        self.player.gold = round(self.player.gold - 10.0, 2)
+                        rv.adjust_relation(+15)
+                        others = [c for c in self.world.cities.values() if c.city_id != city.city_id and c.tier != SettlementTier.BORDER_GATE]
+                        if others:
+                            t_city = others[0]
+                            comm = max(Commodity, key=lambda c: t_city.current_prices.get(c.value, 0.0)).value
+                            live_p = t_city.current_prices[comm]
+                            if t_city.city_id in self.player.known_market_data:
+                                self.player.known_market_data[t_city.city_id]["prices"][comm] = live_p
+                                self.player.known_market_data[t_city.city_id]["last_updated_day"] = self.engine.current_day
+                                self.player.known_market_data[t_city.city_id]["source"] = f"Ruined Rival ({rv.captain_name})"
+                            console.print(f"[green]'{rv.captain_name} sighs over their cup: Take my advice—{comm} is fetching {live_p:.1f}g in {t_city.name} right now.'[/green]")
+                    else:
+                        console.print("[red]Not enough coin (10g required).[/red]")
+                    Prompt.ask("Press Enter to continue")
+            else:
+                console.print("  [1] Share Tankards & Trade Road Intelligence (5g)")
+                console.print("  [2] Wagon-to-Wagon Direct Trade (Buy from their parked cargo)")
+                console.print("  [0] Part ways")
+                act = Prompt.ask("Action", choices=["1", "2", "0"], default="0")
+                if act == "1":
+                    if self.player.gold >= 5.0:
+                        self.player.gold = round(self.player.gold - 5.0, 2)
+                        src_cid = rv.origin_city_id or rv.home_city_id
+                        src_city = self.world.cities.get(src_cid)
+                        if src_city and src_city.city_id != city.city_id:
+                            comm = random.choice([c.value for c in Commodity])
+                            real_p = src_city.current_prices[comm]
+                            if rv.is_bitter_rival() or (rv.archetype == RivalArchetype.CUTTHROAT_SYNDIC and not rv.is_respected_peer()):
+                                reported_p = round(real_p * random.choice([1.55, 0.60]), 1)
+                            else:
+                                reported_p = round(real_p, 1)
+                                rv.adjust_relation(+6)
+                            if src_city.city_id in self.player.known_market_data:
+                                self.player.known_market_data[src_city.city_id]["prices"][comm] = reported_p
+                                self.player.known_market_data[src_city.city_id]["last_updated_day"] = self.engine.current_day
+                                self.player.known_market_data[src_city.city_id]["source"] = f"Tavern Talk ({rv.captain_name})"
+                            console.print(f"[cyan]{rv.captain_name} leans in: 'Word from {src_city.name} is {comm} moved at {reported_p:.1f}g.'[/cyan]")
+                        else:
+                            rv.adjust_relation(+4)
+                            console.print(f"[cyan]Shared a civil drink with {rv.captain_name} (Relation: {rv.player_relation:+d}).[/cyan]")
+                    else:
+                        console.print("[red]Insufficient coin (5g needed).[/red]")
+                    Prompt.ask("Press Enter to continue")
+                elif act == "2":
+                    avail = [(c, q) for c, q in rv.cargo.items() if q >= 1.0]
+                    if not avail:
+                        console.print(f"[yellow]{rv.captain_name}'s wagons are currently empty.[/yellow]")
+                    else:
+                        mult = 0.92 if rv.is_respected_peer() else (1.20 if rv.is_bitter_rival() else 1.02)
+                        for idx_c, (c_name, q_val) in enumerate(avail, 1):
+                            ask_p = round(city.current_prices.get(c_name, 20.0) * mult, 1)
+                            console.print(f"  [{idx_c}] {c_name}: {q_val:.1f} units @ {ask_p:.1f}g/unit")
+                        cpick = Prompt.ask("Choose commodity # to buy (0 to cancel)", choices=[str(i) for i in range(len(avail) + 1)], default="0")
+                        if cpick != "0":
+                            c_name, q_avail = avail[int(cpick) - 1]
+                            ask_p = round(city.current_prices.get(c_name, 20.0) * mult, 1)
+                            max_wt_units = max(0.0, (self.player.capacity - self.player.get_inventory_weight()) / max(0.1, get_commodity_weight(c_name)))
+                            max_q = int(min(q_avail, max_wt_units, self.player.gold / max(0.1, ask_p)))
+                            if max_q > 0:
+                                q_str = Prompt.ask(f"Quantity to buy (Max {max_q})", default=str(min(5, max_q)))
+                                try:
+                                    q_buy = min(float(q_str), float(max_q))
+                                    if q_buy > 0:
+                                        cost = round(q_buy * ask_p, 2)
+                                        self.player.gold = round(self.player.gold - cost, 2)
+                                        rv.gold = round(rv.gold + cost, 2)
+                                        rv.cargo[c_name] = max(0.0, round(rv.cargo[c_name] - q_buy, 1))
+                                        self.player.inventory[c_name] = round(self.player.inventory.get(c_name, 0.0) + q_buy, 1)
+                                        rv.adjust_relation(+5)
+                                        console.print(f"[green]Bought {q_buy:.1f} {c_name} straight from {rv.captain_name}'s wagon for {cost:.1f}g![/green]")
+                                except ValueError:
+                                    console.print("[red]Invalid quantity.[/red]")
+                            else:
+                                console.print("[red]Insufficient gold or wagon space.[/red]")
+                    Prompt.ask("Press Enter to continue")
+
+    def _handle_merchant_standings(self):
+        """Displays the Guild Counting-House Regional Merchant Standings leaderboard."""
+        rows = []
+        p_net = calculate_player_net_worth(self.player, self.world)
+        rows.append({
+            "name": f"★ {self.player.name} (YOU)",
+            "archetype": "Independent Factor",
+            "wagons": 1,
+            "net_worth": p_net,
+            "standing": "SELF",
+            "note": f"Purse {self.player.gold:.0f}g | Vault {sum(self.player.guild_bank_balances.values()):.0f}g",
+        })
+        for rv in getattr(self.engine, "caravans", []):
+            note = rv.recent_coups[-1] if rv.recent_coups else ("Bankrupt in Tavern" if rv.status == "BANKRUPT" else f"Location: {rv.current_city or rv.current_road}")
+            rows.append({
+                "name": f"{rv.captain_name} ({rv.name})",
+                "archetype": rv.archetype.value,
+                "wagons": rv.wagon_count,
+                "net_worth": rv.estimate_net_worth(self.world),
+                "standing": f"{rv.get_standing_label()} ({rv.player_relation:+d})",
+                "note": note,
+            })
+        rows.sort(key=lambda r: r["net_worth"], reverse=True)
+
+        table = Table(title="Counting-House Regional Merchant Standings", border_style="gold1")
+        table.add_column("Rank", width=4, justify="right")
+        table.add_column("Merchant Captain & House", style="bold")
+        table.add_column("Archetype", style="cyan")
+        table.add_column("Fleet", justify="center")
+        table.add_column("Est. Net Worth", justify="right", style="bold green")
+        table.add_column("Standing", justify="center")
+        table.add_column("Recent Coup / Status", style="dim")
+
+        for rank, row in enumerate(rows, 1):
+            table.add_row(
+                f"#{rank}",
+                row["name"],
+                row["archetype"],
+                f"{row['wagons']}W",
+                f"{row['net_worth']:.0f}g",
+                row["standing"],
+                row["note"],
+            )
+        console.print(table)
+        Prompt.ask("\nPress Enter to return to Counting-House")
+
+    def handle_interactive_road_encounter(self, encounter: RoadEncounter):
+        """Interactive mid-road meeting with a Rival Merchant Captain."""
+        console.clear()
+        self.render_header()
+        rv = encounter.rival
+        st = rv.get_standing_label()
+        st_col = "bold red" if st == "BITTER_RIVAL" else ("bold green" if st == "RESPECTED_PEER" else "yellow")
+
+        title_map = {
+            "CROSSING_PATHS": "Roadside Encounter — Crossing Paths",
+            "OVERTAKING_RACE": "Roadside Encounter — Racing Toward the Same Gate",
+            "STRANDED_DISTRESS": "Roadside Encounter — Stranded Rival Caravan",
+        }
+        console.print(Panel(
+            f"[bold yellow]{rv.captain_name}[/bold yellow] ([bold]{rv.name}[/bold]) — [{st_col}]{st} ({rv.player_relation:+d})[/{st_col}]\n"
+            f"[dim]{rv.past_history}[/dim]\n\n"
+            f"[bold]What Your Outriders Observe:[/bold]\n"
+            f"  {encounter.visual_clues}",
+            title=title_map.get(encounter.encounter_type, "Roadside Caravan Encounter"),
+            border_style="cyan",
+        ))
+
+        console.print("\n[bold yellow]How do you hail this rival caravan?[/bold yellow]")
+        console.print("  [1] Hail & Exchange Road Gossip (Fresh bridge/market news — beware Cutthroat bluffs!)")
+        valid = ["1", "0"]
+        if encounter.same_direction and encounter.encounter_type != "STRANDED_DISTRESS":
+            console.print(f"  [2] Push Forced March to Beat Them to {encounter.rival_heading_city_name} (+0.6d lead, -5% wear, -3 morale)")
+            valid.append("2")
+            if not rv.is_bitter_rival():
+                console.print(f"  [5] Ride Together in Convoy (Pool +{rv.guards} allied escort guards for remainder of road)")
+                valid.append("5")
+        if encounter.encounter_type == "STRANDED_DISTRESS":
+            console.print("  [3] Roadside Distress Rescue (Sell repair Timber at +65% markup / lend tools -> Coin + Goodwill)")
+            console.print("  [4] Ruthless Distress Buyout (Buy their stranded cargo at -40% discount -> Profit + Grudge)")
+            valid.extend(["3", "4"])
+        console.print("  [0] Tip Hat & Ride On")
+
+        pick = Prompt.ask("Choose action", choices=valid, default="1")
+        choice_map = {
+            "1": "HAIL_GOSSIP",
+            "2": "FORCED_MARCH_RACE",
+            "3": "DISTRESS_HELP",
+            "4": "DISTRESS_VULTURE",
+            "5": "JOIN_CONVOY",
+            "0": "RIDE_ON",
+        }
+        res = resolve_road_encounter(
+            encounter=encounter,
+            choice=choice_map[pick],
+            player=self.player,
+            world=self.world,
+            ledger=self.ledger,
+            day=self.engine.current_day - 1,
+        )
+        console.print(Panel(res.get("summary", "Caravans parted ways."), title="Roadside Encounter Outcome", border_style="green"))
+        Prompt.ask("Press Enter to resume travel")
 
     def handle_interactive_road_crisis(self, crisis: RoadCrisis, road: Road):
         console.clear()
@@ -2289,6 +2668,197 @@ class MerchantGameCLI:
 
             Prompt.ask("\nPress Enter to conclude layover")
 
+    def livery_stable_menu(self):
+        """
+        Dedicated Livery Stable, Farrier, and Horse-Fair UI:
+        Rest/feed draft team (advancing 1 day cleanly), re-shoe thrown/worn iron shoes,
+        and swap draft animal teams at Town/Metropolis horse-fairs.
+        """
+        city = self.world.get_city(self.player.current_city)
+        while True:
+            if self.engine.current_day >= 30:
+                break
+            console.clear()
+            self.render_header()
+            da = self.player.draft_animal
+            prof = da.get_profile()
+            is_town_or_metro = city.tier in (SettlementTier.TOWN, SettlementTier.METROPOLIS)
+            has_whisperer = any(m.has_trait(MercenaryTrait.MULE_WHISPERER.value) for m in self.player.mercenaries)
+            farrier_cost = float(prof.get("farrier_cost", 8.0))
+            shoe_label = "Replace Iron Shoes" if prof["requires_shoeing"] else "Trim & Oil Cleft Hooves"
+            well_fed_note = f"[bold green]Active through Day {da.well_fed_until_day} (+10% speed)[/bold green]" if da.is_well_fed(self.engine.current_day) else "[dim]None[/dim]"
+
+            console.print(Panel(
+                f"[bold cyan]LIVERY STABLE, FARRIER & HORSE-FAIR - {city.name}[/bold cyan]\n"
+                f"Team: [bold yellow]{da.name}[/bold yellow] ({da.animal_type.value}) — {prof['description']}\n"
+                f"Stamina: [bold]{da.stamina:.0f}%[/bold] | Shoes/Hooves: [bold]{da.shoe_condition:.0f}%[/bold] | "
+                f"Health: [bold]{da.health_status.value}[/bold]" + (" [bold red](THROWN SHOE!)[/bold red]" if da.thrown_shoe else "") + "\n"
+                f"Well-Fed Buff: {well_fed_note}"
+                + ("\n[bold green]✦ Mule-Whisperer Retainer Bonus Active:[/bold green] Calmer teams, lower stamina drain & road speed bonus!" if has_whisperer else ""),
+                border_style="cyan",
+            ))
+
+            console.print("\n[bold yellow]Stable Services:[/bold yellow]")
+            console.print("  [1] 1-Day Stable Rest — Straw & Hay (Cost: 3.0g | +45% Stamina, clears Footsore)")
+            console.print("  [2] 1-Day Stable Rest — Prime Oats & Mash (Cost: 10.0g | +85% Stamina, cures Lameness, +10% 2-day Well-Fed Buff)")
+            console.print(f"  [3] Farrier Service — {shoe_label} (Cost: {farrier_cost:.1f}g, Instant | Restores Shoes to 100%, clears Thrown Shoe)")
+            if is_town_or_metro:
+                console.print("  [4] Town Horse-Fair — Swap Draft Team (Cart-Horse / Heavy Ox-Team / Mountain Mules)")
+            else:
+                console.print("  [4] Town Horse-Fair [dim](Available only in Towns & Metropolises)[/dim]")
+            console.print("  [B] Return to City Square")
+
+            choices = ["1", "2", "3", "b", "B"]
+            if is_town_or_metro:
+                choices.append("4")
+
+            pick = Prompt.ask("\nSelect stable option", choices=choices, default="b")
+            if pick.lower() == "b":
+                break
+            elif pick in ("1", "2"):
+                feed_tier = "STANDARD" if pick == "1" else "PRIME_OATS"
+                needed = 3.0 if pick == "1" else 10.0
+                if self.player.gold < needed:
+                    console.print(f"[red]Insufficient coin ({needed:.1f}g needed).[/red]")
+                    Prompt.ask("Press Enter to continue")
+                    continue
+                if Confirm.ask(f"Spend 1 day at the Livery Stable ({needed:.1f}g)?"):
+                    telemetry = self.engine.step_one_day(skip_crisis_check=True)
+                    _, msg, _ = self.player.livery_rest_animal(feed_tier, city, telemetry["day"], self.ledger)
+                    for fu in telemetry.get("fever_updates", []):
+                        console.print(f"[magenta]✦ Town Fever Update: {fu}[/magenta]")
+                    console.print(Panel(f"[bold green]Stable Care Complete[/bold green]\n\n{msg}", border_style="green"))
+                    Prompt.ask("Press Enter to continue")
+            elif pick == "3":
+                ok, msg = self.player.farrier_shoe_animal(city, self.engine.current_day, self.ledger)
+                style = "green" if ok else "red"
+                console.print(Panel(f"[{style}]{msg}[/{style}]", border_style=style))
+                Prompt.ask("Press Enter to continue")
+            elif pick == "4" and is_town_or_metro:
+                self._horse_fair_swap_menu(city)
+
+    def _horse_fair_swap_menu(self, city: City):
+        da = self.player.draft_animal
+        old_prof = da.get_profile()
+        trade_in = float(old_prof["trade_in_value"])
+        console.print(f"\n[bold cyan]Horse-Fair Draft Exchange ({city.name})[/bold cyan] — Trade-in value for {da.name}: {trade_in:.0f}g")
+        options = [DraftAnimalType.CART_HORSE, DraftAnimalType.HEAVY_OX_TEAM, DraftAnimalType.MOUNTAIN_MULES]
+        for idx, atype in enumerate(options, 1):
+            p = DRAFT_ANIMAL_PROFILES[atype.value]
+            net = max(15.0, round(float(p["purchase_cost"]) - trade_in, 1))
+            tag = " [bold green][CURRENT TEAM][/bold green]" if atype == da.animal_type else f" — Net Swap Cost: [yellow]{net:.1f}g[/yellow]"
+            console.print(f"  [{idx}] {atype.value} (Cap: {p['capacity']:.0f}st, Speed: {p['speed_mult']:.2f}x){tag}\n      [dim]{p['description']}[/dim]")
+        console.print("  [0] Cancel")
+
+        pick = Prompt.ask("Select new draft team", choices=["0", "1", "2", "3"], default="0")
+        if pick == "0":
+            return
+        chosen_type = options[int(pick) - 1]
+        ok, msg = self.player.swap_draft_animal(chosen_type, city, self.engine.current_day, self.ledger)
+        style = "green" if ok else "red"
+        console.print(Panel(f"[{style}]{msg}[/{style}]", border_style=style))
+        Prompt.ask("Press Enter to continue")
+
+    def town_fever_menu(self, fever: ActiveTownFever):
+        """
+        100% Generic UI renderer for any registered ActiveTownFever event.
+        Renders exclusively via `get_status_panel()`, `get_available_actions()`, and `execute_action()`.
+        """
+        while fever.status == "ACTIVE" and self.player.current_city == fever.city_id:
+            if self.engine.current_day >= 30:
+                break
+            console.clear()
+            self.render_header()
+
+            panel_data = fever.get_status_panel(self.player, self.world, self.engine.current_day)
+            lines: List[str] = [
+                f"[bold magenta]{panel_data['title']}[/bold magenta] [dim]({panel_data.get('category', 'Town Fever')} | {panel_data.get('days_left', 0)}d remaining)[/dim]",
+                f"[italic]{panel_data['subtitle']}[/italic]",
+                "",
+            ]
+            for sline in panel_data.get("status_lines", []):
+                lines.append(f"  {sline}")
+            pos_lines = panel_data.get("position_lines", [])
+            if pos_lines:
+                lines.append("\n[bold yellow]Your Local Ledger Position:[/bold yellow]")
+                for pl in pos_lines:
+                    lines.append(f"  * {pl}")
+            clues = panel_data.get("clues", [])
+            if clues:
+                lines.append("\n[bold cyan]Field Clues & Intelligence:[/bold cyan]")
+                for cl in clues:
+                    lines.append(f"  - {cl}")
+            recent = panel_data.get("recent_logs", [])
+            if recent:
+                lines.append("\n[dim]Recent Exchange Activity:[/dim]")
+                for rl in recent:
+                    lines.append(f"  [dim]{rl}[/dim]")
+
+            console.print(Panel("\n".join(lines), border_style="magenta"))
+
+            actions = fever.get_available_actions(self.player, self.world, self.engine.current_day)
+            if not actions:
+                Prompt.ask("\nNo further local actions available. Press Enter")
+                break
+
+            console.print("\n[bold yellow]Available Fever Actions:[/bold yellow]")
+            valid_keys = ["b", "B"]
+            for idx, act in enumerate(actions, 1):
+                key = str(idx)
+                valid_keys.append(key)
+                if act.enabled:
+                    console.print(f"  [{key}] [{act.style}]{act.label}[/{act.style}]\n      [dim]{act.description}[/dim]")
+                else:
+                    console.print(f"  [{key}] [dim]{act.label} (Unavailable: {act.disabled_reason})[/dim]")
+            console.print("  [B] Return to City Square")
+
+            pick = Prompt.ask("\nSelect fever action", choices=valid_keys, default="b")
+            if pick.lower() == "b":
+                break
+
+            chosen = actions[int(pick) - 1]
+            if not chosen.enabled:
+                console.print(f"[red]{chosen.disabled_reason or 'Action unavailable.'}[/red]")
+                Prompt.ask("Press Enter to continue")
+                continue
+
+            amt = 1.0
+            if chosen.requires_amount_input:
+                raw_amt = Prompt.ask(
+                    f"Enter amount ({chosen.min_amount:.0f} - {chosen.max_amount:.0f} {chosen.amount_unit})",
+                    default=f"{min(chosen.max_amount, max(chosen.min_amount, 20.0 if chosen.amount_unit == 'gold' else 1.0)):.0f}",
+                )
+                try:
+                    amt = float(raw_amt)
+                except ValueError:
+                    console.print("[red]Invalid numeric amount.[/red]")
+                    Prompt.ask("Press Enter to continue")
+                    continue
+                amt = max(chosen.min_amount, min(chosen.max_amount, amt))
+
+            res = fever.execute_action(
+                chosen.action_id,
+                self.player,
+                self.world,
+                self.ledger,
+                self.engine.current_day,
+                amount=amt,
+                rng=self.engine._rng,
+            )
+            console.print(Panel(res.get("message", "Action completed."), border_style="cyan" if res.get("success") else "red"))
+            if res.get("advances_day"):
+                telemetry = self.engine.step_one_day(skip_crisis_check=True)
+                for fu in telemetry.get("fever_updates", []):
+                    console.print(f"[magenta]✦ Day {telemetry['day']}: {fu}[/magenta]")
+            Prompt.ask("Press Enter to continue")
+
+        if fever.status != "ACTIVE" and fever.resolved_summary:
+            console.print(Panel(
+                f"[bold yellow]Town Fever Concluded[/bold yellow]\n\n{fever.resolved_summary}",
+                border_style="yellow",
+            ))
+            Prompt.ask("Press Enter to return to City Square")
+
     def rest_one_day(self):
         city = self.world.get_city(self.player.current_city)
         console.print(f"\n[yellow]Resting in {city.name} for 1 day...[/yellow]")
@@ -2301,6 +2871,8 @@ class MerchantGameCLI:
             console.print(f"[{color}]✦ Realm Shift: {devt.truth_summary}[/{color}]")
         for tr in telemetry.get("tax_lease_reports", []):
             console.print(f"[yellow]✦ Tax-Farm Proceeds ({tr['city_id'].title()}): +{tr['proceeds']:.1f}g ({tr['note']})[/yellow]")
+        for fu in telemetry.get("fever_updates", []):
+            console.print(f"[magenta]✦ Town Fever Update: {fu}[/magenta]")
         Prompt.ask("Press Enter to continue")
 
     def view_chronicler_log(self):

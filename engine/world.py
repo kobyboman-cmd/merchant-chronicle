@@ -80,6 +80,27 @@ class WorldGraph:
     def get_subordinate_villages(self, parent_town_id: str) -> List[City]:
         return [c for c in self.cities.values() if getattr(c, "parent_town_id", None) == parent_town_id]
 
+    def update_river_severance_flags(self, day: int = 1):
+        """
+        Checks deep-river highway bridge status for every settlement and prunes expired crises.
+        If any primary deep-river bridge entering a city is DESTROYED, sets city.is_river_severed = True
+        so the crisis scarcity ceiling unlocks until the bridge is restored.
+        """
+        for city in self.cities.values():
+            if hasattr(city, "prune_expired_crises"):
+                city.prune_expired_crises(day)
+            if city.tier == SettlementTier.BORDER_GATE:
+                city.is_river_severed = False
+                continue
+            connected = [r for r in self.get_roads_from(city.city_id) if not getattr(r, "is_rural_spur", False)]
+            deep_river_roads = [r for r in connected if r.crossing_type == CrossingType.DEEP_RIVER]
+            city.is_river_severed = any(r.bridge_status == BridgeStatus.DESTROYED for r in deep_river_roads)
+
+    def record_player_market_sale(self, city_id: str, commodity: str, day: int, quantity: float, price_drop_pct: float):
+        """Records a player market sale so arriving Rival Captains can detect being undercut."""
+        if city_id in self.cities and hasattr(self.cities[city_id], "record_player_sale"):
+            self.cities[city_id].record_player_sale(day, commodity, quantity, price_drop_pct)
+
     def generate_foreign_realm(
         self, gate_city_id: str, ledger: Optional[Any] = None, day: int = 1
     ) -> Tuple[Realm, City, Road, List[City], List[Road]]:
@@ -157,46 +178,46 @@ class WorldGraph:
                 Commodity.SALT_SPICE.value: 60.0,
             },
             base_production={
-                Commodity.GRAIN.value: 22.0,
-                Commodity.IRON_ORE.value: 1.0,
-                Commodity.WEAPONS.value: 1.5,
-                Commodity.TIMBER.value: 14.0,
-                Commodity.SALT_SPICE.value: 0.5,
+                Commodity.GRAIN.value: 38.0,
+                Commodity.IRON_ORE.value: 2.0,
+                Commodity.WEAPONS.value: 2.0,
+                Commodity.TIMBER.value: 25.0,
+                Commodity.SALT_SPICE.value: 1.0,
             },
             base_consumption={
                 Commodity.GRAIN.value: 10.0,
-                Commodity.IRON_ORE.value: 4.0,
-                Commodity.WEAPONS.value: 2.0,
+                Commodity.IRON_ORE.value: 4.5,
+                Commodity.WEAPONS.value: 2.5,
                 Commodity.TIMBER.value: 6.0,
-                Commodity.SALT_SPICE.value: 5.0,
+                Commodity.SALT_SPICE.value: 4.5,
             },
             current_production={
-                Commodity.GRAIN.value: 22.0,
-                Commodity.IRON_ORE.value: 1.0,
-                Commodity.WEAPONS.value: 1.5,
-                Commodity.TIMBER.value: 14.0,
-                Commodity.SALT_SPICE.value: 0.5,
+                Commodity.GRAIN.value: 38.0,
+                Commodity.IRON_ORE.value: 2.0,
+                Commodity.WEAPONS.value: 2.0,
+                Commodity.TIMBER.value: 25.0,
+                Commodity.SALT_SPICE.value: 1.0,
             },
             current_consumption={
                 Commodity.GRAIN.value: 10.0,
-                Commodity.IRON_ORE.value: 4.0,
-                Commodity.WEAPONS.value: 2.0,
+                Commodity.IRON_ORE.value: 4.5,
+                Commodity.WEAPONS.value: 2.5,
                 Commodity.TIMBER.value: 6.0,
-                Commodity.SALT_SPICE.value: 5.0,
+                Commodity.SALT_SPICE.value: 4.5,
             },
             base_prices={
-                Commodity.GRAIN.value: 10.0,
-                Commodity.IRON_ORE.value: 35.0,
-                Commodity.WEAPONS.value: 60.0,
-                Commodity.TIMBER.value: 15.0,
-                Commodity.SALT_SPICE.value: 50.0,
+                Commodity.GRAIN.value: 12.0,
+                Commodity.IRON_ORE.value: 26.0,
+                Commodity.WEAPONS.value: 56.0,
+                Commodity.TIMBER.value: 16.0,
+                Commodity.SALT_SPICE.value: 38.0,
             },
             current_prices={
-                Commodity.GRAIN.value: 10.0,
-                Commodity.IRON_ORE.value: 35.0,
-                Commodity.WEAPONS.value: 60.0,
-                Commodity.TIMBER.value: 15.0,
-                Commodity.SALT_SPICE.value: 50.0,
+                Commodity.GRAIN.value: 12.0,
+                Commodity.IRON_ORE.value: 26.0,
+                Commodity.WEAPONS.value: 56.0,
+                Commodity.TIMBER.value: 16.0,
+                Commodity.SALT_SPICE.value: 38.0,
             },
             elasticity={
                 Commodity.GRAIN.value: 0.8,
@@ -270,46 +291,46 @@ class WorldGraph:
                 Commodity.SALT_SPICE.value: 40.0,
             },
             base_production={
-                Commodity.GRAIN.value: 2.0,
-                Commodity.IRON_ORE.value: 25.0,
-                Commodity.WEAPONS.value: 10.0,
-                Commodity.TIMBER.value: 1.0,
-                Commodity.SALT_SPICE.value: 0.2,
+                Commodity.GRAIN.value: 3.0,
+                Commodity.IRON_ORE.value: 19.0,
+                Commodity.WEAPONS.value: 10.5,
+                Commodity.TIMBER.value: 2.0,
+                Commodity.SALT_SPICE.value: 0.5,
             },
             base_consumption={
-                Commodity.GRAIN.value: 12.0,
-                Commodity.IRON_ORE.value: 8.0,
-                Commodity.WEAPONS.value: 2.0,
-                Commodity.TIMBER.value: 10.0,
-                Commodity.SALT_SPICE.value: 2.5,
+                Commodity.GRAIN.value: 10.0,
+                Commodity.IRON_ORE.value: 7.0,
+                Commodity.WEAPONS.value: 2.5,
+                Commodity.TIMBER.value: 8.0,
+                Commodity.SALT_SPICE.value: 3.0,
             },
             current_production={
-                Commodity.GRAIN.value: 2.0,
-                Commodity.IRON_ORE.value: 25.0,
-                Commodity.WEAPONS.value: 10.0,
-                Commodity.TIMBER.value: 1.0,
-                Commodity.SALT_SPICE.value: 0.2,
+                Commodity.GRAIN.value: 3.0,
+                Commodity.IRON_ORE.value: 19.0,
+                Commodity.WEAPONS.value: 10.5,
+                Commodity.TIMBER.value: 2.0,
+                Commodity.SALT_SPICE.value: 0.5,
             },
             current_consumption={
-                Commodity.GRAIN.value: 12.0,
-                Commodity.IRON_ORE.value: 8.0,
-                Commodity.WEAPONS.value: 2.0,
-                Commodity.TIMBER.value: 10.0,
-                Commodity.SALT_SPICE.value: 2.5,
+                Commodity.GRAIN.value: 10.0,
+                Commodity.IRON_ORE.value: 7.0,
+                Commodity.WEAPONS.value: 2.5,
+                Commodity.TIMBER.value: 8.0,
+                Commodity.SALT_SPICE.value: 3.0,
             },
             base_prices={
-                Commodity.GRAIN.value: 18.0,
-                Commodity.IRON_ORE.value: 16.0,
-                Commodity.WEAPONS.value: 38.0,
-                Commodity.TIMBER.value: 28.0,
-                Commodity.SALT_SPICE.value: 55.0,
+                Commodity.GRAIN.value: 16.0,
+                Commodity.IRON_ORE.value: 22.0,
+                Commodity.WEAPONS.value: 46.0,
+                Commodity.TIMBER.value: 20.0,
+                Commodity.SALT_SPICE.value: 40.0,
             },
             current_prices={
-                Commodity.GRAIN.value: 18.0,
-                Commodity.IRON_ORE.value: 16.0,
-                Commodity.WEAPONS.value: 38.0,
-                Commodity.TIMBER.value: 28.0,
-                Commodity.SALT_SPICE.value: 55.0,
+                Commodity.GRAIN.value: 16.0,
+                Commodity.IRON_ORE.value: 22.0,
+                Commodity.WEAPONS.value: 46.0,
+                Commodity.TIMBER.value: 20.0,
+                Commodity.SALT_SPICE.value: 40.0,
             },
             elasticity={
                 Commodity.GRAIN.value: 1.2,
@@ -383,46 +404,46 @@ class WorldGraph:
                 Commodity.SALT_SPICE.value: 35.0,
             },
             base_production={
-                Commodity.GRAIN.value: 1.0,
+                Commodity.GRAIN.value: 2.0,
                 Commodity.IRON_ORE.value: 2.0,
-                Commodity.WEAPONS.value: 2.0,
-                Commodity.TIMBER.value: 2.0,
-                Commodity.SALT_SPICE.value: 0.1,
+                Commodity.WEAPONS.value: 2.5,
+                Commodity.TIMBER.value: 2.5,
+                Commodity.SALT_SPICE.value: 0.5,
             },
             base_consumption={
-                Commodity.GRAIN.value: 14.0,
-                Commodity.IRON_ORE.value: 4.0,
-                Commodity.WEAPONS.value: 8.0,  # High garrison wear & army requisition
-                Commodity.TIMBER.value: 4.0,
+                Commodity.GRAIN.value: 10.0,
+                Commodity.IRON_ORE.value: 4.5,
+                Commodity.WEAPONS.value: 7.5,  # High garrison wear & army requisition
+                Commodity.TIMBER.value: 4.5,
                 Commodity.SALT_SPICE.value: 3.0,
             },
             current_production={
-                Commodity.GRAIN.value: 1.0,
+                Commodity.GRAIN.value: 2.0,
                 Commodity.IRON_ORE.value: 2.0,
-                Commodity.WEAPONS.value: 2.0,
-                Commodity.TIMBER.value: 2.0,
-                Commodity.SALT_SPICE.value: 0.1,
+                Commodity.WEAPONS.value: 2.5,
+                Commodity.TIMBER.value: 2.5,
+                Commodity.SALT_SPICE.value: 0.5,
             },
             current_consumption={
-                Commodity.GRAIN.value: 14.0,
-                Commodity.IRON_ORE.value: 4.0,
-                Commodity.WEAPONS.value: 8.0,
-                Commodity.TIMBER.value: 4.0,
+                Commodity.GRAIN.value: 10.0,
+                Commodity.IRON_ORE.value: 4.5,
+                Commodity.WEAPONS.value: 7.5,
+                Commodity.TIMBER.value: 4.5,
                 Commodity.SALT_SPICE.value: 3.0,
             },
             base_prices={
-                Commodity.GRAIN.value: 20.0,
-                Commodity.IRON_ORE.value: 32.0,
-                Commodity.WEAPONS.value: 72.0,  # High war premium in peacetime
-                Commodity.TIMBER.value: 22.0,
-                Commodity.SALT_SPICE.value: 60.0,
+                Commodity.GRAIN.value: 15.0,
+                Commodity.IRON_ORE.value: 26.0,
+                Commodity.WEAPONS.value: 58.0,
+                Commodity.TIMBER.value: 19.0,
+                Commodity.SALT_SPICE.value: 40.0,
             },
             current_prices={
-                Commodity.GRAIN.value: 20.0,
-                Commodity.IRON_ORE.value: 32.0,
-                Commodity.WEAPONS.value: 72.0,
-                Commodity.TIMBER.value: 22.0,
-                Commodity.SALT_SPICE.value: 60.0,
+                Commodity.GRAIN.value: 15.0,
+                Commodity.IRON_ORE.value: 26.0,
+                Commodity.WEAPONS.value: 58.0,
+                Commodity.TIMBER.value: 19.0,
+                Commodity.SALT_SPICE.value: 40.0,
             },
             elasticity={
                 Commodity.GRAIN.value: 1.3,
@@ -465,46 +486,46 @@ class WorldGraph:
                 Commodity.SALT_SPICE.value: 120.0,
             },
             base_production={
-                Commodity.GRAIN.value: 3.0,
-                Commodity.IRON_ORE.value: 1.0,
+                Commodity.GRAIN.value: 4.0,
+                Commodity.IRON_ORE.value: 1.5,
                 Commodity.WEAPONS.value: 2.0,
-                Commodity.TIMBER.value: 2.0,
-                Commodity.SALT_SPICE.value: 20.0,  # Sea salt pans & overseas spice fleets
+                Commodity.TIMBER.value: 2.5,
+                Commodity.SALT_SPICE.value: 17.5,  # Sea salt pans & overseas spice fleets
             },
             base_consumption={
-                Commodity.GRAIN.value: 18.0,
+                Commodity.GRAIN.value: 14.0,
                 Commodity.IRON_ORE.value: 6.0,
-                Commodity.WEAPONS.value: 3.0,
-                Commodity.TIMBER.value: 12.0,  # Shipbuilding
+                Commodity.WEAPONS.value: 3.5,
+                Commodity.TIMBER.value: 10.5,  # Shipbuilding
                 Commodity.SALT_SPICE.value: 6.0,
             },
             current_production={
-                Commodity.GRAIN.value: 3.0,
-                Commodity.IRON_ORE.value: 1.0,
+                Commodity.GRAIN.value: 4.0,
+                Commodity.IRON_ORE.value: 1.5,
                 Commodity.WEAPONS.value: 2.0,
-                Commodity.TIMBER.value: 2.0,
-                Commodity.SALT_SPICE.value: 20.0,
+                Commodity.TIMBER.value: 2.5,
+                Commodity.SALT_SPICE.value: 17.5,
             },
             current_consumption={
-                Commodity.GRAIN.value: 18.0,
+                Commodity.GRAIN.value: 14.0,
                 Commodity.IRON_ORE.value: 6.0,
-                Commodity.WEAPONS.value: 3.0,
-                Commodity.TIMBER.value: 12.0,
+                Commodity.WEAPONS.value: 3.5,
+                Commodity.TIMBER.value: 10.5,
                 Commodity.SALT_SPICE.value: 6.0,
             },
             base_prices={
-                Commodity.GRAIN.value: 17.0,
-                Commodity.IRON_ORE.value: 30.0,
-                Commodity.WEAPONS.value: 55.0,
-                Commodity.TIMBER.value: 26.0,
-                Commodity.SALT_SPICE.value: 22.0,  # Abundant local spices
+                Commodity.GRAIN.value: 15.0,
+                Commodity.IRON_ORE.value: 27.0,
+                Commodity.WEAPONS.value: 54.0,
+                Commodity.TIMBER.value: 20.0,
+                Commodity.SALT_SPICE.value: 32.0,  # Abundant local spices
             },
             current_prices={
-                Commodity.GRAIN.value: 17.0,
-                Commodity.IRON_ORE.value: 30.0,
-                Commodity.WEAPONS.value: 55.0,
-                Commodity.TIMBER.value: 26.0,
-                Commodity.SALT_SPICE.value: 22.0,
+                Commodity.GRAIN.value: 15.0,
+                Commodity.IRON_ORE.value: 27.0,
+                Commodity.WEAPONS.value: 54.0,
+                Commodity.TIMBER.value: 20.0,
+                Commodity.SALT_SPICE.value: 32.0,
             },
             elasticity={
                 Commodity.GRAIN.value: 1.1,

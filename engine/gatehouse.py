@@ -31,6 +31,205 @@ class CustomsDeclaration(str, Enum):
     AGGRESSIVE_40 = "40%"
 
 
+# Physical Packing Classification Constants
+BULKY_COVER_COMMODITIES = frozenset({
+    Commodity.GRAIN.value,
+    Commodity.TIMBER.value,
+    Commodity.SEASONED_PLANKS.value,
+})
+
+HIGH_TARIFF_COMMODITIES = frozenset({
+    Commodity.SALT_SPICE.value,
+    Commodity.WEAPONS.value,
+    Commodity.FINE_FLOUR.value,
+    Commodity.WROUGHT_IRON.value,
+})
+
+
+@dataclass
+class CargoPackingProfile:
+    """
+    Physical packing profile of a merchant's wagonload as observed by the merchant
+    and visually assessed by customs clerks / border wardens.
+    """
+    profile_code: str
+    label: str
+    homogeneity_category: str  # "EMPTY", "HOMOGENEOUS", "STANDARD_MIX", "MIXED_MANIFEST"
+    cover_category: str        # "NEUTRAL", "COVER_LAYERED", "UNMASKED_HIGH_TARIFF"
+    distinct_commodities: int
+    total_weight: float
+    dominant_commodity: Optional[str]
+    dominant_share: float
+    bulky_cover_commodities: List[str] = field(default_factory=list)
+    bulky_cover_share: float = 0.0
+    high_tariff_commodities: List[str] = field(default_factory=list)
+    homogeneity_mod_70: float = 0.0
+    homogeneity_mod_40: float = 0.0
+    homogeneity_mod_border: float = 0.0
+    cover_mod: float = 0.0
+
+    @property
+    def mod_70(self) -> float:
+        return round(self.homogeneity_mod_70 + self.cover_mod, 3)
+
+    @property
+    def mod_40(self) -> float:
+        return round(self.homogeneity_mod_40 + self.cover_mod, 3)
+
+    @property
+    def mod_border_smuggle(self) -> float:
+        return round(self.homogeneity_mod_border + self.cover_mod, 3)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "profile_code": self.profile_code,
+            "label": self.label,
+            "homogeneity_category": self.homogeneity_category,
+            "cover_category": self.cover_category,
+            "distinct_commodities": self.distinct_commodities,
+            "total_weight": round(self.total_weight, 2),
+            "dominant_commodity": self.dominant_commodity,
+            "dominant_share": round(self.dominant_share, 3),
+            "bulky_cover_commodities": list(self.bulky_cover_commodities),
+            "bulky_cover_share": round(self.bulky_cover_share, 3),
+            "high_tariff_commodities": list(self.high_tariff_commodities),
+            "mod_70": self.mod_70,
+            "mod_40": self.mod_40,
+            "mod_border_smuggle": self.mod_border_smuggle,
+        }
+
+
+def calculate_cargo_obfuscation(
+    player_or_inventory: Any,
+    contraband_goods: Optional[List[str]] = None,
+) -> CargoPackingProfile:
+    """
+    Evaluates a wagon's physical cargo homogeneity and bulky cover-cargo layering
+    (by actual stone weight across distinct commodities):
+      1. Homogeneous / Single-Good Load (1 good or dominant >= 85% weight):
+         +12% risk on 70% declaration, +30% on 40% declaration, +20% on border smuggle.
+      2. Varied Mixed Manifest (>= 3 distinct goods, no single good > 60% weight):
+         -15% risk on under-declarations and border smuggling.
+      3. Bulky Cover Layering (Grain/Timber/Seasoned Planks >= 35% weight alongside
+         High-Tariff Goods or Contraband):
+         -15% cover bonus; pure unmasked High-Tariff Goods (0% bulky cover): +10% scrutiny.
+    """
+    if isinstance(player_or_inventory, dict):
+        inv = player_or_inventory
+    else:
+        inv = getattr(player_or_inventory, "inventory", {}) or {}
+
+    weights: Dict[str, float] = {}
+    for comm, qty in inv.items():
+        if qty and qty > 0.001:
+            w = round(float(qty) * get_commodity_weight(comm), 4)
+            if w > 0.001:
+                weights[comm] = w
+
+    total_weight = round(sum(weights.values()), 2)
+    distinct_count = len(weights)
+
+    if distinct_count == 0 or total_weight <= 0.001:
+        return CargoPackingProfile(
+            profile_code="EMPTY",
+            label="Empty Wagon Bed (Nothing to inspect)",
+            homogeneity_category="EMPTY",
+            cover_category="NEUTRAL",
+            distinct_commodities=0,
+            total_weight=0.0,
+            dominant_commodity=None,
+            dominant_share=0.0,
+        )
+
+    dominant_comm, dominant_weight = max(weights.items(), key=lambda kv: kv[1])
+    dominant_share = dominant_weight / total_weight
+
+    bulky_comms = [c for c in weights if c in BULKY_COVER_COMMODITIES]
+    bulky_weight = sum(weights[c] for c in bulky_comms)
+    bulky_share = bulky_weight / total_weight
+
+    high_tariff_set = set(HIGH_TARIFF_COMMODITIES)
+    if contraband_goods:
+        high_tariff_set.update(contraband_goods)
+    high_tariff_comms = [c for c in weights if c in high_tariff_set]
+    has_high_tariff = len(high_tariff_comms) > 0
+
+    # 1. Homogeneity / Variety Modifier
+    if distinct_count == 1 or dominant_share >= 0.85:
+        homog_cat = "HOMOGENEOUS"
+        h_mod_70 = 0.12
+        h_mod_40 = 0.30
+        h_mod_border = 0.20
+    elif distinct_count >= 3 and dominant_share <= 0.60:
+        homog_cat = "MIXED_MANIFEST"
+        h_mod_70 = -0.15
+        h_mod_40 = -0.15
+        h_mod_border = -0.15
+    else:
+        homog_cat = "STANDARD_MIX"
+        h_mod_70 = 0.0
+        h_mod_40 = 0.0
+        h_mod_border = 0.0
+
+    # 2. Bulky Cover Layering Modifier
+    if has_high_tariff and bulky_share >= 0.35:
+        cover_cat = "COVER_LAYERED"
+        cover_mod = -0.15
+    elif has_high_tariff and bulky_weight <= 0.001:
+        cover_cat = "UNMASKED_HIGH_TARIFF"
+        cover_mod = 0.10
+    else:
+        cover_cat = "NEUTRAL"
+        cover_mod = 0.0
+
+    # 3. Physical Packing Description (player-observable, zero fog-of-war leak)
+    cover_names = " & ".join(bulky_comms[:2])
+    target_names = " & ".join(high_tariff_comms[:2])
+
+    if homog_cat == "HOMOGENEOUS" and cover_cat == "UNMASKED_HIGH_TARIFF":
+        profile_code = "UNMASKED_UNIFORM_STACK"
+        label = f"Unmasked Uniform {dominant_comm} Stack (Easy for clerks to count & draws scrutiny)"
+    elif homog_cat == "HOMOGENEOUS":
+        profile_code = "UNIFORM_SINGLE_GOOD"
+        label = f"Uniform Single-Good Stack ({dominant_comm}; easy for clerks to eyeball)"
+    elif homog_cat == "MIXED_MANIFEST" and cover_cat == "COVER_LAYERED":
+        profile_code = "LAYERED_MIXED_CARGO"
+        label = f"Layered Mixed Cargo ({cover_names} masking lower {target_names} chests)"
+    elif cover_cat == "COVER_LAYERED":
+        profile_code = "COVER_LAYERED_LOAD"
+        label = f"Cover-Layered Load ({cover_names} concealing {target_names} chests)"
+    elif homog_cat == "MIXED_MANIFEST" and cover_cat == "UNMASKED_HIGH_TARIFF":
+        profile_code = "UNMASKED_MIXED_CARGO"
+        label = f"Varied Mixed Manifest (Hard to count, but unmasked {target_names} draw eyes)"
+    elif homog_cat == "MIXED_MANIFEST":
+        profile_code = "VARIED_MIXED_MANIFEST"
+        label = f"Varied Mixed Manifest ({distinct_count} goods; tedious for bailiffs to unpack)"
+    elif cover_cat == "UNMASKED_HIGH_TARIFF":
+        profile_code = "UNMASKED_HIGH_VALUE"
+        label = f"Unmasked High-Value Cargo ({target_names} with no bulky Grain/Timber cover)"
+    else:
+        profile_code = "STANDARD_MIXED_LOAD"
+        label = f"Standard Mixed Load ({distinct_count} commodities)"
+
+    return CargoPackingProfile(
+        profile_code=profile_code,
+        label=label,
+        homogeneity_category=homog_cat,
+        cover_category=cover_cat,
+        distinct_commodities=distinct_count,
+        total_weight=total_weight,
+        dominant_commodity=dominant_comm,
+        dominant_share=dominant_share,
+        bulky_cover_commodities=bulky_comms,
+        bulky_cover_share=bulky_share,
+        high_tariff_commodities=high_tariff_comms,
+        homogeneity_mod_70=h_mod_70,
+        homogeneity_mod_40=h_mod_40,
+        homogeneity_mod_border=h_mod_border,
+        cover_mod=cover_mod,
+    )
+
+
 @dataclass
 class GateTariffItem:
     commodity: str
@@ -57,11 +256,16 @@ class GatehouseInspection:
     expired_visa_fine: float = 0.0
     expired_visa_realm_name: str = ""
     expired_visa_detention_days: int = 0
+    packing_profile: Optional[CargoPackingProfile] = None
+    bitter_rival_tipoff: Optional[str] = None
 
     def __post_init__(self):
         if self.effective_nominal_toll <= 0.0:
             rate_mult = 0.5 if self.has_safe_conduct else 1.0
             self.effective_nominal_toll = round(self.nominal_toll * rate_mult, 2)
+        if self.packing_profile is None and self.items:
+            inv = {item.commodity: item.quantity for item in self.items if item.quantity > 0.001}
+            self.packing_profile = calculate_cargo_obfuscation(inv)
 
     def resolve_expired_visa_penalty(
         self, player: Any, city: City, ledger: CausalLedger, day: int
@@ -110,23 +314,52 @@ class GatehouseInspection:
         )
         return {"penalized": True, "fine": fine, "fine_paid": paid, "detention_days": detention_days, "summary": summary}
 
+    def _resolve_packing_profile(
+        self,
+        inventory: Optional[Dict[str, float]] = None,
+        packing_profile: Optional[CargoPackingProfile] = None,
+    ) -> CargoPackingProfile:
+        if packing_profile is not None:
+            return packing_profile
+        if inventory is not None:
+            return calculate_cargo_obfuscation(inventory)
+        if self.packing_profile is not None:
+            return self.packing_profile
+        if self.items:
+            inv = {item.commodity: item.quantity for item in self.items if item.quantity > 0.001}
+            return calculate_cargo_obfuscation(inv)
+        return calculate_cargo_obfuscation({})
+
     def calculate_audit_probability(
         self,
         declaration: CustomsDeclaration,
         cargo_weight: float,
         mercenaries: List[Any],
         wagon_upgrades: Optional[Any] = None,
+        inventory: Optional[Dict[str, float]] = None,
+        packing_profile: Optional[CargoPackingProfile] = None,
+        bitter_rival_tipoff: Optional[str] = None,
     ) -> Tuple[float, Dict[str, Any]]:
         """
         Calculates audit risk based on declaration tier, customs posture,
-        axle-weight depression, mercenary retainer traits, and wagon upgrades.
+        axle-weight depression, cargo homogeneity & cover layering,
+        mercenary retainer traits, wagon upgrades, and BITTER_RIVAL tip-offs (+25%).
         """
+        prof = self._resolve_packing_profile(inventory=inventory, packing_profile=packing_profile)
+        tipoff_captain = bitter_rival_tipoff if bitter_rival_tipoff is not None else self.bitter_rival_tipoff
+
         if declaration == CustomsDeclaration.FULL_100:
             return 0.0, {
                 "base_risk": 0.0,
                 "axle_modifier": 0.0,
                 "trait_modifier": 0.0,
                 "upgrade_modifier": 0.0,
+                "homogeneity_modifier": 0.0,
+                "cover_modifier": 0.0,
+                "packing_modifier": 0.0,
+                "rival_tipoff_modifier": 0.0,
+                "bitter_rival_tipoff": tipoff_captain,
+                "packing_profile": prof.to_dict(),
                 "triggering_merc": None,
                 "final_prob": 0.0,
             }
@@ -177,12 +410,26 @@ class GatehouseInspection:
         ):
             upgrade_mod = -0.15
 
-        final_prob = max(0.0, min(0.95, base_risk + axle_mod + trait_mod + upgrade_mod))
+        # 5. Cargo Homogeneity & Bulky Cover Layering Modifiers
+        homog_mod = prof.homogeneity_mod_70 if declaration == CustomsDeclaration.CUSTOMARY_70 else prof.homogeneity_mod_40
+        cover_mod = prof.cover_mod
+        packing_mod = round(homog_mod + cover_mod, 3)
+
+        # 6. BITTER_RIVAL Gatehouse Tip-Off (+25% audit risk!)
+        rival_tipoff_mod = 0.25 if tipoff_captain else 0.0
+
+        final_prob = max(0.0, min(0.95, base_risk + axle_mod + trait_mod + upgrade_mod + packing_mod + rival_tipoff_mod))
         details = {
             "base_risk": round(base_risk, 3),
             "axle_modifier": round(axle_mod, 3),
             "trait_modifier": round(trait_mod, 3),
             "upgrade_modifier": round(upgrade_mod, 3),
+            "homogeneity_modifier": round(homog_mod, 3),
+            "cover_modifier": round(cover_mod, 3),
+            "packing_modifier": packing_mod,
+            "rival_tipoff_modifier": round(rival_tipoff_mod, 3),
+            "bitter_rival_tipoff": tipoff_captain,
+            "packing_profile": prof.to_dict(),
             "triggering_merc": triggering_merc,
             "final_prob": round(final_prob, 3),
         }
@@ -198,15 +445,23 @@ class GatehouseInspection:
     ) -> Dict[str, Any]:
         """
         Executes cargo declaration at the gatehouse.
-        Handles audit checks, fines, confiscation, and blind crackdown logging.
+        Handles audit checks, fines, confiscation, packing profile attribution,
+        and blind crackdown logging.
         """
         dec_pct = 1.0 if declaration == CustomsDeclaration.FULL_100 else (0.70 if declaration == CustomsDeclaration.CUSTOMARY_70 else 0.40)
         declared_toll = round(self.effective_nominal_toll * dec_pct, 2)
         cargo_weight = player.get_inventory_weight()
         wagon_upgrades = getattr(player, "wagon_upgrades", None)
+        packing_prof = calculate_cargo_obfuscation(player)
+        self.packing_profile = packing_prof
+        packing_dict = packing_prof.to_dict()
 
         prob, audit_details = self.calculate_audit_probability(
-            declaration, cargo_weight, player.mercenaries, wagon_upgrades=wagon_upgrades
+            declaration,
+            cargo_weight,
+            player.mercenaries,
+            wagon_upgrades=wagon_upgrades,
+            packing_profile=packing_prof,
         )
         roll = random.random()
         caught = (roll < prob)
@@ -225,16 +480,52 @@ class GatehouseInspection:
             player.gold = round(player.gold - actual_paid, 2)
             city.wealth = round(city.wealth + actual_paid, 2)
 
+            packing_note = ""
+            if declaration != CustomsDeclaration.FULL_100:
+                if packing_prof.cover_category == "COVER_LAYERED":
+                    cover_desc = " & ".join(packing_prof.bulky_cover_commodities[:2]) or "bulky staples"
+                    packing_note = f" Layered cover cargo ({cover_desc}) helped obscure the true manifest from gate clerks."
+                elif packing_prof.homogeneity_category == "MIXED_MANIFEST":
+                    packing_note = f" The varied mixed manifest ({packing_prof.distinct_commodities} goods) discouraged clerks from unpacking the wagon."
+
+            pass_summary = (
+                f"Gatehouse customs passed in {city.name} under {declaration.value} declaration; "
+                f"paid {actual_paid:.1f}g duty.{packing_note}"
+            )
+            saved_duty = round(max(0.0, self.effective_nominal_toll - declared_toll), 2)
+
+            if declaration != CustomsDeclaration.FULL_100 and ledger:
+                ledger.record_event(
+                    day=day,
+                    location_id=city.city_id,
+                    event_type="GATE_DECLARATION_ACCEPTED",
+                    mechanical_delta={
+                        "declaration": declaration.value,
+                        "declared_toll": declared_toll,
+                        "nominal_toll": self.effective_nominal_toll,
+                        "saved_duty": saved_duty,
+                        "has_safe_conduct": self.has_safe_conduct,
+                        "packing_modifier": audit_details.get("packing_modifier", 0.0),
+                        "packing_profile": packing_dict,
+                    },
+                    truth_summary=pass_summary,
+                    parent_event_id=None,
+                    discovered_by_player=True,
+                    actors_involved=[player.name, city.name],
+                )
+
             player.log_journey(
                 day=day,
                 location_id=city.city_id,
-                action_type="GATE_TOLL_PAID",
-                summary=f"Gatehouse customs passed in {city.name} under {declaration.value} declaration; paid {actual_paid:.1f}g duty.",
+                action_type="GATE_DECLARATION_ACCEPTED" if declaration != CustomsDeclaration.FULL_100 else "GATE_TOLL_PAID",
+                summary=pass_summary,
                 details={
                     "declaration": declaration.value,
                     "declared_toll": declared_toll,
                     "nominal_toll": self.effective_nominal_toll,
+                    "saved_duty": saved_duty,
                     "has_safe_conduct": self.has_safe_conduct,
+                    "packing_profile": packing_dict,
                 },
             )
             return {
@@ -244,6 +535,8 @@ class GatehouseInspection:
                 "paid_gold": actual_paid,
                 "declaration": declaration.value,
                 "blind_crackdown": False,
+                "packing_profile": packing_dict,
+                "packing_note": packing_note.strip(),
             }
 
         # --- AUDIT TRIGGERED: CUSTOMS_AUDIT_CAUGHT ---
@@ -289,13 +582,21 @@ class GatehouseInspection:
                         confiscated[c_name] = needed_qty
                         shortfall = max(0.0, shortfall - recovered_val)
 
-        # Record Causal Event
+        # Record Causal Event with packing profile context
+        audit_packing_note = ""
+        if packing_prof.homogeneity_category == "HOMOGENEOUS":
+            audit_packing_note = f" The uniform {packing_prof.dominant_commodity} stack was trivial for gate clerks to eyeball and count."
+        elif packing_prof.cover_category == "UNMASKED_HIGH_TARIFF":
+            audit_packing_note = " Unmasked high-value cargo without bulky dunnage drew immediate clerk scrutiny."
+
         audit_truth = (
             f"Customs audit caught under-declaration ({declaration.value}) by {player.name} at {city.name} gatehouse. "
-            f"Evaded tariff: {evaded_duty:.1f}g, Punitive fine: {punitive_fine:.1f}g (Total: {total_due:.1f}g)."
+            f"Evaded tariff: {evaded_duty:.1f}g, Punitive fine: {punitive_fine:.1f}g (Total: {total_due:.1f}g).{audit_packing_note}"
         )
         if blind_crackdown:
             audit_truth += " [Caravan walked blindly into an unannounced Crackdown!]"
+        if audit_details.get("bitter_rival_tipoff"):
+            audit_truth += f" [Suspected Tip-Off: Bitter rival {audit_details['bitter_rival_tipoff']} whispered to gate clerks!]"
 
         audit_evt = ledger.record_event(
             day=day,
@@ -311,6 +612,9 @@ class GatehouseInspection:
                 "confiscated_cargo": confiscated,
                 "blind_crackdown": blind_crackdown,
                 "revealed_trait": revealed_merc_trait,
+                "packing_modifier": audit_details.get("packing_modifier", 0.0),
+                "packing_profile": packing_dict,
+                "bitter_rival_tipoff": audit_details.get("bitter_rival_tipoff"),
             },
             truth_summary=audit_truth,
             parent_event_id=None,
@@ -330,6 +634,7 @@ class GatehouseInspection:
                 "paid_cash": paid_cash,
                 "confiscated": confiscated,
                 "blind_crackdown": blind_crackdown,
+                "packing_profile": packing_dict,
             },
         )
 
@@ -344,6 +649,8 @@ class GatehouseInspection:
             "confiscated": confiscated,
             "blind_crackdown": blind_crackdown,
             "revealed_trait": revealed_merc_trait,
+            "packing_profile": packing_dict,
+            "packing_note": audit_packing_note.strip(),
         }
 
     def resolve_pay_in_kind(
@@ -806,6 +1113,7 @@ class BorderCrossingInspection:
     contraband_rules: List[str] = field(default_factory=list)
     contraband_found: Dict[str, float] = field(default_factory=dict)
     realm_standing: int = 0
+    packing_profile: Optional[CargoPackingProfile] = None
 
     def is_legally_clear(self, willing_to_post_bond: bool = False, player_gold: float = 0.0) -> Tuple[bool, List[str]]:
         """
@@ -831,7 +1139,8 @@ class BorderCrossingInspection:
 
     def calculate_smuggling_detection_risk(self, player: Any) -> Tuple[float, Dict[str, Any]]:
         """
-        Computes detection probability for a Forged Manifest / Smuggler's Border Run.
+        Computes detection probability for a Forged Manifest / Smuggler's Border Run,
+        incorporating cargo homogeneity and bulky cover-cargo layering over contraband.
         """
         base_risk = 0.55
         if self.target_realm_ethos in (RealmEthos.MARTIAL_LAW, RealmEthos.XENOPHOBIC):
@@ -852,11 +1161,19 @@ class BorderCrossingInspection:
             elif "Nervous" in m_traits or "Loose-Lipped" in m_traits:
                 trait_mod += 0.15
 
-        final_risk = max(0.10, min(0.95, round(base_risk + upgrade_mod + trait_mod, 3)))
+        prof = calculate_cargo_obfuscation(player, contraband_goods=self.contraband_rules)
+        self.packing_profile = prof
+        packing_mod = prof.mod_border_smuggle
+
+        final_risk = max(0.10, min(0.95, round(base_risk + upgrade_mod + trait_mod + packing_mod, 3)))
         return final_risk, {
             "base_risk": round(base_risk, 3),
             "upgrade_mod": round(upgrade_mod, 3),
             "trait_mod": round(trait_mod, 3),
+            "homogeneity_modifier": round(prof.homogeneity_mod_border, 3),
+            "cover_modifier": round(prof.cover_mod, 3),
+            "packing_modifier": packing_mod,
+            "packing_profile": prof.to_dict(),
             "final_risk": final_risk,
         }
 
@@ -1012,6 +1329,7 @@ class BorderCrossingInspection:
         banned strategic contraband.
         """
         risk, details = self.calculate_smuggling_detection_risk(player)
+        packing_dict = details.get("packing_profile", {})
         roll = rng.random() if rng else random.random()
         caught = (roll < risk)
 
@@ -1050,6 +1368,8 @@ class BorderCrossingInspection:
                         "paid_cash": paid_cash,
                         "confiscated": confiscated,
                         "detection_risk": risk,
+                        "packing_modifier": details.get("packing_modifier", 0.0),
+                        "packing_profile": packing_dict,
                     },
                     truth_summary=summary,
                     parent_event_id=None,
@@ -1061,7 +1381,12 @@ class BorderCrossingInspection:
                 location_id=gate_city.city_id,
                 action_type="BORDER_SMUGGLING_CAUGHT",
                 summary=summary,
-                details={"fine": fine, "paid_cash": paid_cash, "confiscated": confiscated},
+                details={
+                    "fine": fine,
+                    "paid_cash": paid_cash,
+                    "confiscated": confiscated,
+                    "packing_profile": packing_dict,
+                },
             )
             return {
                 "success": False,
@@ -1072,6 +1397,7 @@ class BorderCrossingInspection:
                 "confiscated": confiscated,
                 "detention_days": 2,
                 "detection_risk": risk,
+                "packing_profile": packing_dict,
                 "message": summary,
             }
 
@@ -1102,6 +1428,8 @@ class BorderCrossingInspection:
                     "contraband_smuggled": dict(self.contraband_found),
                     "wear_penalty": wear_penalty,
                     "detection_risk": risk,
+                    "packing_modifier": details.get("packing_modifier", 0.0),
+                    "packing_profile": packing_dict,
                 },
                 truth_summary=summary,
                 parent_event_id=None,
@@ -1113,7 +1441,7 @@ class BorderCrossingInspection:
             location_id=gate_city.city_id,
             action_type="BORDER_SMUGGLING_SUCCESS",
             summary=summary,
-            details={"realm_id": realm.realm_id, "wear_penalty": wear_penalty},
+            details={"realm_id": realm.realm_id, "wear_penalty": wear_penalty, "packing_profile": packing_dict},
         )
         return {
             "success": True,
@@ -1126,6 +1454,7 @@ class BorderCrossingInspection:
             "unveiled_cities": unveiled,
             "wear_penalty": wear_penalty,
             "days_added": 1,
+            "packing_profile": packing_dict,
             "message": summary,
         }
 
@@ -1136,6 +1465,8 @@ class GatehouseEngine:
     fortified BORDER_GATE Papers-Please inspections, Border Inn intel,
     statutory charter rates, relief exemptions, and outpost barter settlements.
     """
+
+    calculate_cargo_obfuscation = staticmethod(calculate_cargo_obfuscation)
 
     @classmethod
     def gather_border_tavern_intel(
@@ -1267,6 +1598,8 @@ class GatehouseEngine:
 
         realm_standing = getattr(player, "realm_standing", {}).get(target_realm.realm_id, 0)
 
+        packing_prof = calculate_cargo_obfuscation(player, contraband_goods=target_realm.contraband_goods)
+
         return BorderCrossingInspection(
             gate_city_id=gate_city.city_id,
             gate_city_name=gate_city.name,
@@ -1283,6 +1616,7 @@ class GatehouseEngine:
             contraband_rules=list(target_realm.contraband_goods),
             contraband_found=contraband_found,
             realm_standing=realm_standing,
+            packing_profile=packing_prof,
         )
 
     @classmethod
@@ -1436,6 +1770,22 @@ class GatehouseEngine:
         has_safe_conduct = (player.safe_conduct_passes.get(city.city_id, 0) >= day)
 
         posture = getattr(city, "customs_posture", CustomsPosture.CUSTOMARY)
+        packing_prof = calculate_cargo_obfuscation(cargo)
+
+        # Detect any BITTER_RIVAL captain currently in town tipping off customs clerks (+25% audit risk)
+        bitter_tipoff: Optional[str] = None
+        w_ref = getattr(player, "_world_ref", None)
+        if w_ref and hasattr(w_ref, "caravans"):
+            for rc in w_ref.caravans:
+                if (
+                    getattr(rc, "status", "ACTIVE") != "BANKRUPT"
+                    and getattr(rc, "current_city", None) == city.city_id
+                    and hasattr(rc, "is_bitter_rival")
+                    and rc.is_bitter_rival()
+                ):
+                    bitter_tipoff = getattr(rc, "captain_name", rc.name)
+                    break
+
         return GatehouseInspection(
             city_id=city.city_id,
             city_name=city.name,
@@ -1449,6 +1799,8 @@ class GatehouseEngine:
             expired_visa_fine=expired_visa_fine,
             expired_visa_realm_name=expired_visa_realm,
             expired_visa_detention_days=expired_detention,
+            packing_profile=packing_prof,
+            bitter_rival_tipoff=bitter_tipoff,
         )
 
     @classmethod

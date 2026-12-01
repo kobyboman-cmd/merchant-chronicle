@@ -26,6 +26,10 @@ from .models import (
     CaravanPace,
     ActiveScoutMission,
     WagonUpgrade,
+    DraftAnimal,
+    DraftAnimalType,
+    AnimalHealthStatus,
+    DRAFT_ANIMAL_PROFILES,
     SettlementTier,
     MappedNode,
     MappedRoad,
@@ -357,6 +361,26 @@ class PlayerKnowledge:
             curr_belief.credibility = rumor.credibility
             curr_belief.source = f"Rumor from {rumor.source_npc}"
 
+    def update_city_price_rumor(
+        self,
+        city_id: str,
+        commodity: str,
+        price: float,
+        day: int = 1,
+        source: str = "Caravan Intel",
+        credibility: float = 0.75,
+    ):
+        """Updates a single commodity's subjective PriceBelief from road talk or tavern gossip."""
+        if city_id not in self.believed_prices:
+            self.believed_prices[city_id] = {}
+        self.believed_prices[city_id][commodity] = PriceBelief(
+            commodity=commodity,
+            believed_price=round(float(price), 2),
+            age_in_days=0,
+            credibility=max(0.1, min(1.0, float(credibility))),
+            source=source,
+        )
+
 
 class Player:
     """
@@ -381,6 +405,9 @@ class Player:
         self.inventory: Dict[str, float] = {c.value: 0.0 for c in Commodity}
         self.journey_log: List[JourneyEntry] = []
         self.knowledge = PlayerKnowledge(world) if world else None
+        self._world_ref = world
+        self.convoy_bonus_guards: int = 0
+        self.encountered_rivals_on_road: set[str] = set()
 
         # Named Mercenary Retainers
         self.mercenaries: List[Mercenary] = [
@@ -444,6 +471,14 @@ class Player:
         self.active_scout_missions: List[ActiveScoutMission] = []
         self.wheelwright_days_spent: int = 0
         self.stranded_breakdown: Optional[Dict[str, Any]] = None
+
+        # Living Draft Animal & Livery / Speculation Records
+        self.draft_animal: DraftAnimal = DraftAnimal(
+            name="Dapple Mare",
+            animal_type=DraftAnimalType.CART_HORSE,
+        )
+        self.livery_days_spent: int = 0
+        self.speculation_history: List[Dict[str, Any]] = []
 
         # Bonded Transit (Travers Pass) State
         self.bonded_transit_city: Optional[str] = None
@@ -756,6 +791,11 @@ class Player:
 
         self.update_city_prices_direct(city, day=day)
 
+        # Record sale on city so arriving Rival Captains can detect being undercut within 2 days
+        price_drop_pct = max(0.0, (old_p - new_p) / max(0.01, old_p))
+        if hasattr(world, "record_player_market_sale"):
+            world.record_player_market_sale(city.city_id, commodity, day, actual_sold, price_drop_pct)
+
         unit_sale_p = delta.get("unit_sale_price", old_p)
         self.log_journey(
             day=day,
@@ -788,6 +828,8 @@ class Player:
         self.current_city = None
         self.midpoint_crossing_resolved = False
         self.midpoint_hit = False
+        self.convoy_bonus_guards = 0
+        self.encountered_rivals_on_road.clear()
 
         if pace:
             self.caravan_pace = pace
@@ -921,10 +963,165 @@ class Player:
             elif self.caravan_pace == CaravanPace.CAUTIOUS:
                 pace_mult = 0.75
 
+            # Living Draft Animal Stamina, Iron Shoe Wear, & Health Transitions
+            has_mule_whisperer = any(
+                m.has_trait(MercenaryTrait.MULE_WHISPERER.value) for m in self.mercenaries
+            )
+            animal_prof = self.draft_animal.get_profile()
+            load_ratio = self.get_inventory_weight() / max(1.0, self.capacity)
+            load_drain_mult = 0.80 + 0.55 * min(1.25, load_ratio)
+            is_muddy = (
+                road.terrain_type == RoadTerrain.FEN_MARSHLAND
+                or self.current_weather == WeatherType.HEAVY_RAIN
+            )
+            if is_muddy:
+                terrain_drain_mult = float(animal_prof["mud_drain_mult"])
+            elif road.terrain_type == RoadTerrain.CRAG_HIGHLANDS:
+                terrain_drain_mult = float(animal_prof["crag_drain_mult"])
+            else:
+                terrain_drain_mult = 1.0
+
+            pace_drain_mult = (
+                1.80 if self.caravan_pace == CaravanPace.FORCED_MARCH
+                else (0.75 if self.caravan_pace == CaravanPace.CAUTIOUS else 1.0)
+            )
+            whisperer_drain_mult = (
+                0.70 if (has_mule_whisperer and self.draft_animal.animal_type == DraftAnimalType.MOUNTAIN_MULES)
+                else (0.85 if has_mule_whisperer else 1.0)
+            )
+            hoof_drain_mult = (
+                1.25 if (
+                    self.draft_animal.thrown_shoe
+                    or (animal_prof["requires_shoeing"] and self.draft_animal.shoe_condition < 20.0)
+                )
+                else 1.0
+            )
+            stamina_loss = round(
+                float(animal_prof["base_stamina_drain"])
+                * load_drain_mult
+                * terrain_drain_mult
+                * pace_drain_mult
+                * whisperer_drain_mult
+                * hoof_drain_mult,
+                1,
+            )
+            self.draft_animal.stamina = max(0.0, round(self.draft_animal.stamina - stamina_loss, 1))
+            self.draft_animal.days_driven += 1
+
+            road_rough = max(0.6, 1.8 - road.road_quality)
+            crag_shoe = float(animal_prof["crag_shoe_mult"]) if road.terrain_type == RoadTerrain.CRAG_HIGHLANDS else 1.0
+            pace_shoe = 1.40 if self.caravan_pace == CaravanPace.FORCED_MARCH else 1.0
+            shoe_loss = round(
+                float(animal_prof["base_shoe_wear"])
+                * road_rough
+                * crag_shoe
+                * pace_shoe
+                * (0.85 if has_mule_whisperer else 1.0),
+                1,
+            )
+            self.draft_animal.shoe_condition = max(0.0, round(self.draft_animal.shoe_condition - shoe_loss, 1))
+
+            # Thrown Iron Shoe event (only for iron-shod animals on worn shoes / rocky trails)
+            if (
+                animal_prof["requires_shoeing"]
+                and not self.draft_animal.thrown_shoe
+                and (
+                    self.draft_animal.shoe_condition < 35.0
+                    or (road.terrain_type == RoadTerrain.CRAG_HIGHLANDS and self.draft_animal.shoe_condition < 65.0)
+                )
+            ):
+                throw_prob = (
+                    0.14
+                    + (0.12 if self.caravan_pace == CaravanPace.FORCED_MARCH else 0.0)
+                    + (0.10 if self.draft_animal.shoe_condition < 15.0 else 0.0)
+                )
+                if has_mule_whisperer:
+                    throw_prob *= 0.50
+                if random.random() < throw_prob:
+                    self.draft_animal.thrown_shoe = True
+                    self.draft_animal.shoe_condition = max(0.0, round(self.draft_animal.shoe_condition - 20.0, 1))
+                    self.road_progress_days = max(0.0, self.road_progress_days - 0.35)
+                    shoe_msg = (
+                        f"HORSE SHOE THROWN: {self.draft_animal.name} threw a worn iron shoe on {road.name} "
+                        f"(-0.35d delay, -15% speed until shod by a Farrier)."
+                    )
+                    self.draft_animal.milestones.append({"day": day, "type": "HORSE_SHOE_THROWN", "road_id": road.road_id})
+                    if ledger:
+                        ledger.record_event(
+                            day=day,
+                            location_id=road.road_id,
+                            event_type="HORSE_SHOE_THROWN",
+                            mechanical_delta={
+                                "animal_name": self.draft_animal.name,
+                                "shoe_condition": self.draft_animal.shoe_condition,
+                            },
+                            truth_summary=shoe_msg,
+                            parent_event_id=None,
+                            discovered_by_player=True,
+                            actors_involved=[self.name, self.draft_animal.name],
+                        )
+                    self.log_journey(
+                        day=day,
+                        location_id=road.road_id,
+                        action_type="HORSE_SHOE_THROWN",
+                        summary=shoe_msg,
+                        details={"road": road.road_id, "shoe_condition": self.draft_animal.shoe_condition},
+                    )
+
+            # Footsore / Lameness transition when pushed below 25% stamina
+            if self.draft_animal.stamina < 25.0:
+                if self.draft_animal.health_status == AnimalHealthStatus.SOUND:
+                    self.draft_animal.health_status = AnimalHealthStatus.FOOTSORE
+                    self.log_journey(
+                        day=day,
+                        location_id=road.road_id,
+                        action_type="DRAFT_ANIMAL_FOOTSORE",
+                        summary=(
+                            f"{self.draft_animal.name} grew Footsore under {stamina_loss:.1f}% exhaustion on {road.name} "
+                            f"(Stamina: {self.draft_animal.stamina:.0f}%, -30% road speed)."
+                        ),
+                        details={"stamina": self.draft_animal.stamina, "road": road.road_id},
+                    )
+                if self.draft_animal.health_status != AnimalHealthStatus.LAME:
+                    lame_prob = 0.20 + (
+                        0.15 if (self.draft_animal.thrown_shoe or self.caravan_pace == CaravanPace.FORCED_MARCH) else 0.0
+                    )
+                    if has_mule_whisperer:
+                        lame_prob *= 0.50
+                    if random.random() < lame_prob:
+                        self.draft_animal.health_status = AnimalHealthStatus.LAME
+                        lame_msg = (
+                            f"DRAFT TEAM LAME: Pushed past exhaustion on {road.name}, {self.draft_animal.name} "
+                            f"went Lame in the trace harness (Stamina: {self.draft_animal.stamina:.0f}%, -45% road speed until livery rest!)."
+                        )
+                        self.draft_animal.milestones.append({"day": day, "type": "DRAFT_ANIMAL_LAME", "road_id": road.road_id})
+                        if ledger:
+                            ledger.record_event(
+                                day=day,
+                                location_id=road.road_id,
+                                event_type="DRAFT_ANIMAL_LAME",
+                                mechanical_delta={"animal_name": self.draft_animal.name, "stamina": self.draft_animal.stamina},
+                                truth_summary=lame_msg,
+                                parent_event_id=None,
+                                discovered_by_player=True,
+                                actors_involved=[self.name, self.draft_animal.name],
+                            )
+                        self.log_journey(
+                            day=day,
+                            location_id=road.road_id,
+                            action_type="DRAFT_ANIMAL_LAME",
+                            summary=lame_msg,
+                            details={"road": road.road_id, "stamina": self.draft_animal.stamina},
+                        )
+
+            animal_speed_mult = self.draft_animal.get_travel_speed_multiplier(
+                road, day, has_mule_whisperer=has_mule_whisperer
+            )
+
             if self.stranded_breakdown:
                 daily_speed = 0.0
             else:
-                daily_speed = (0.8 + 0.4 * road.road_quality) * pace_mult * weather_mult * condition_speed_mult
+                daily_speed = (0.8 + 0.4 * road.road_quality) * pace_mult * weather_mult * condition_speed_mult * animal_speed_mult
                 self.road_progress_days += daily_speed
 
             world.record_road_traversal(road.road_id)
@@ -1135,6 +1332,14 @@ class Player:
                 self.target_city = None
                 self.current_road = None
                 self.road_progress_days = 0.0
+                self.convoy_bonus_guards = 0
+                self.encountered_rivals_on_road.clear()
+        elif self.current_city:
+            # Passive unhitched yard recovery in town (lighter than paid Livery Stable care)
+            if self.draft_animal.stamina < 75.0:
+                self.draft_animal.stamina = min(75.0, round(self.draft_animal.stamina + 10.0, 1))
+            if self.draft_animal.health_status == AnimalHealthStatus.FOOTSORE and self.draft_animal.stamina >= 35.0:
+                self.draft_animal.health_status = AnimalHealthStatus.SOUND
 
     def _generate_trait_observation(self, merc: Mercenary, trait: str, day: int) -> str:
         observations = {
@@ -1382,6 +1587,22 @@ class Player:
                 f"and the gate bailiff is enforcing [{posture_str}] customs."
             )
             gossip_reports.append({"city": target_city.name, "prices": rumor_prices, "customs_posture": posture_str})
+
+        # Blend in any FALSE_TAVERN_RUMORs planted by Cutthroat Syndics / Bitter Rivals!
+        if city and getattr(city, "false_rumors", None):
+            planted = city.false_rumors[-1]
+            t_cid = planted["target_city_id"]
+            t_comm = planted["commodity"]
+            f_price = planted["fake_price"]
+            if t_cid in self.known_market_data:
+                self.known_market_data[t_cid]["prices"][t_comm] = f_price
+                self.known_market_data[t_cid]["last_updated_day"] = day
+                self.known_market_data[t_cid]["source"] = "Tavern Rumor"
+            if self.knowledge:
+                self.knowledge.update_city_price_rumor(t_cid, t_comm, f_price, day, source="Tavern Whisper", credibility=0.55)
+            dialogue_snippets.append(
+                f"A loud-mouthed peddler insists {t_comm} is suddenly fetching {f_price:.1f}g in {planted['target_city_name']}!"
+            )
 
         summary = f"Bought drinks for travelers ({cost:.0f}g). " + " ".join(dialogue_snippets)
 
@@ -2073,6 +2294,207 @@ class Player:
             action_type="BROKERAGE_HUSTLE",
             summary=summary,
             details={"earnings": earnings},
+        )
+        return True, summary
+
+    # -------------------------------------------------------------------------
+    # Living Draft Animal Care (Livery Stable, Farrier & Horse-Fair)
+    # -------------------------------------------------------------------------
+
+    def livery_rest_animal(
+        self,
+        feed_tier: str,
+        city: City,
+        day: int,
+        ledger: Optional[CausalLedger] = None,
+    ) -> Tuple[bool, str, Dict[str, Any]]:
+        """
+        1-Day Livery Stable rest and feed:
+          - STANDARD (3g): Straw & hay (+45% stamina, clears Footsore; Lame steps down to Footsore).
+          - PRIME_OATS (10g): Prime oats & hot mash (+85% stamina, cures Footsore/Lame, +10% road speed buff for 2 days).
+        """
+        tier_key = (feed_tier or "STANDARD").upper()
+        if tier_key == "PRIME_OATS":
+            cost = 10.0
+            gain = 85.0
+            tier_label = "Prime Oats & Mash"
+        else:
+            tier_key = "STANDARD"
+            cost = 3.0
+            gain = 45.0
+            tier_label = "Straw & Hay"
+
+        if self.gold < cost:
+            return False, f"Insufficient coin for {tier_label} ({cost:.1f}g needed, have {self.gold:.1f}g).", {}
+
+        self.gold = round(self.gold - cost, 2)
+        city.wealth = round(city.wealth + cost, 2)
+        self.livery_days_spent += 1
+
+        old_stamina = self.draft_animal.stamina
+        old_health = self.draft_animal.health_status
+        self.draft_animal.stamina = min(100.0, round(self.draft_animal.stamina + gain, 1))
+
+        well_fed_msg = ""
+        if tier_key == "PRIME_OATS":
+            self.draft_animal.health_status = AnimalHealthStatus.SOUND
+            self.draft_animal.well_fed_until_day = max(self.draft_animal.well_fed_until_day, day + 2)
+            well_fed_msg = f" Granted 'Well-Fed' (+10% speed through Day {self.draft_animal.well_fed_until_day})."
+        else:
+            if old_health == AnimalHealthStatus.FOOTSORE:
+                self.draft_animal.health_status = AnimalHealthStatus.SOUND
+            elif old_health == AnimalHealthStatus.LAME:
+                self.draft_animal.health_status = AnimalHealthStatus.FOOTSORE
+
+        summary = (
+            f"Livery Stable in {city.name} ({tier_label}, {cost:.1f}g): {self.draft_animal.name} rested in deep bedding. "
+            f"Stamina {old_stamina:.0f}% -> {self.draft_animal.stamina:.0f}% ({self.draft_animal.health_status.value}).{well_fed_msg}"
+        )
+        self.log_journey(
+            day=day,
+            location_id=city.city_id,
+            action_type="LIVERY_STABLE_CARE",
+            summary=summary,
+            details={
+                "feed_tier": tier_key,
+                "cost": cost,
+                "stamina": self.draft_animal.stamina,
+                "health_status": self.draft_animal.health_status.value,
+                "well_fed_until_day": self.draft_animal.well_fed_until_day,
+            },
+        )
+        return True, summary, {
+            "feed_tier": tier_key,
+            "cost": cost,
+            "stamina": self.draft_animal.stamina,
+            "health_status": self.draft_animal.health_status.value,
+        }
+
+    def farrier_shoe_animal(
+        self,
+        city: City,
+        day: int,
+        ledger: Optional[CausalLedger] = None,
+    ) -> Tuple[bool, str]:
+        """
+        Farrier service: replaces worn/thrown iron shoes (8g for horses/mules, 4g hoof trim for oxen).
+        """
+        prof = self.draft_animal.get_profile()
+        cost = float(prof.get("farrier_cost", 8.0))
+        if self.gold < cost:
+            return False, f"Insufficient coin for the Farrier ({cost:.1f}g needed, have {self.gold:.1f}g)."
+
+        old_shoe = self.draft_animal.shoe_condition
+        was_thrown = self.draft_animal.thrown_shoe
+        self.gold = round(self.gold - cost, 2)
+        city.wealth = round(city.wealth + cost, 2)
+        self.draft_animal.shoe_condition = 100.0
+        self.draft_animal.thrown_shoe = False
+
+        service_name = "fitted fresh forged iron shoes" if prof["requires_shoeing"] else "trimmed and oiled cleft hooves"
+        summary = (
+            f"Farrier in {city.name} ({cost:.1f}g): {service_name} for {self.draft_animal.name} "
+            f"(Shoe Condition {old_shoe:.0f}% -> 100%" + (", cleared thrown shoe" if was_thrown else "") + ")."
+        )
+        self.log_journey(
+            day=day,
+            location_id=city.city_id,
+            action_type="FARRIER_RESHOED",
+            summary=summary,
+            details={"cost": cost, "old_shoe_condition": old_shoe, "was_thrown": was_thrown},
+        )
+        return True, summary
+
+    def swap_draft_animal(
+        self,
+        new_type: DraftAnimalType,
+        city: City,
+        day: int,
+        ledger: Optional[CausalLedger] = None,
+        custom_name: Optional[str] = None,
+    ) -> Tuple[bool, str]:
+        """
+        Town/Metropolis Horse-Fair exchange: swaps current draft team for Cart-Horse,
+        Heavy Ox-Team, or Mountain Mules, adjusting wagon capacity and logging DRAFT_TEAM_UPGRADED.
+        """
+        if city.tier not in (SettlementTier.TOWN, SettlementTier.METROPOLIS):
+            return False, f"Horse-Fairs capable of trading draft teams only operate in Towns and Metropolises."
+
+        if new_type == self.draft_animal.animal_type:
+            return False, f"Your wagon is already pulled by {new_type.value}."
+
+        old_type = self.draft_animal.animal_type
+        old_name = self.draft_animal.name
+        old_prof = DRAFT_ANIMAL_PROFILES[old_type.value]
+        new_prof = DRAFT_ANIMAL_PROFILES[new_type.value]
+
+        new_capacity = float(new_prof["capacity"])
+        curr_wt = self.get_inventory_weight()
+        if curr_wt > new_capacity + 0.01:
+            return False, (
+                f"Cannot hitch {new_type.value} ({new_capacity:.0f} stone limit) while carrying "
+                f"{curr_wt:.1f} stone! Sell or lighten cargo first."
+            )
+
+        net_cost = max(15.0, round(float(new_prof["purchase_cost"]) - float(old_prof["trade_in_value"]), 1))
+        if self.gold < net_cost:
+            return False, (
+                f"Insufficient coin at {city.name} Horse-Fair ({net_cost:.1f}g net needed after "
+                f"{old_prof['trade_in_value']:.0f}g trade-in for {old_name})."
+            )
+
+        self.gold = round(self.gold - net_cost, 2)
+        city.wealth = round(city.wealth + net_cost, 2)
+        prior_milestones = list(self.draft_animal.milestones)
+        chosen_name = custom_name or str(new_prof["default_name"])
+
+        self.draft_animal = DraftAnimal(
+            name=chosen_name,
+            animal_type=new_type,
+            stamina=100.0,
+            shoe_condition=100.0,
+            health_status=AnimalHealthStatus.SOUND,
+            well_fed_until_day=0,
+            thrown_shoe=False,
+            days_driven=0,
+            milestones=prior_milestones + [{
+                "day": day,
+                "type": "DRAFT_TEAM_UPGRADED",
+                "from": old_type.value,
+                "to": new_type.value,
+                "city_id": city.city_id,
+            }],
+        )
+        self.capacity = new_capacity
+
+        summary = (
+            f"DRAFT TEAM SWAPPED at {city.name} Horse-Fair ({net_cost:.1f}g net): Traded {old_name} "
+            f"({old_type.value}) for {chosen_name} ({new_type.value}, Capacity: {new_capacity:.0f} stone, "
+            f"Base Speed: {new_prof['speed_mult']:.2f}x)."
+        )
+        if ledger:
+            ledger.record_event(
+                day=day,
+                location_id=city.city_id,
+                event_type="DRAFT_TEAM_UPGRADED",
+                mechanical_delta={
+                    "old_type": old_type.value,
+                    "new_type": new_type.value,
+                    "new_name": chosen_name,
+                    "new_capacity": new_capacity,
+                    "net_cost": net_cost,
+                },
+                truth_summary=summary,
+                parent_event_id=None,
+                discovered_by_player=True,
+                actors_involved=[self.name, city.name, chosen_name],
+            )
+        self.log_journey(
+            day=day,
+            location_id=city.city_id,
+            action_type="DRAFT_TEAM_UPGRADED",
+            summary=summary,
+            details={"old_type": old_type.value, "new_type": new_type.value, "net_cost": net_cost, "capacity": new_capacity},
         )
         return True, summary
 

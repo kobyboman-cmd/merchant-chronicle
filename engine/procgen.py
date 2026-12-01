@@ -1886,19 +1886,18 @@ class ProceduralRealmFactory:
                 world.guilds[gid] = mg
                 generate_guild_supply_contracts(mg, world, day=day)
 
-        # 9. Spawn Native AI Rival Caravans scaled by RealmWealth
+        # 9. Spawn Native AI Rival Merchant Captains scaled by RealmWealth
         if not hasattr(world, "caravans"):
             world.caravans = []
         for c_i in range(caravan_count):
             start_c = realm_cities[c_i % actual_count]
             cid = f"caravan_{realm.realm_id}_{c_i + 1}_{day}"
-            rc = RivalCaravan(
+            rc = ProceduralRivalFactory.create_rival_captain(
+                start_city_id=start_c.city_id,
+                world=world,
+                seed=seed + c_i * 41 + day,
                 caravan_id=cid,
-                name=f"{start_c.name} Royal Carters",
-                start_city=start_c.city_id,
-                gold=round(rng.uniform(450.0, 850.0) * wealth_mult, 1),
-                capacity=round(rng.uniform(100.0, 160.0), 1),
-                preferred_commodities=list(RAW_COMMODITIES),
+                gold_mult=wealth_mult,
             )
             world.caravans.append(rc)
 
@@ -2274,6 +2273,215 @@ class ProceduralRuralFactory:
             new_road.set_cause("danger_level", disc_event.event_id)
 
         return new_city, new_road
+
+
+# ---------------------------------------------------------------------------
+# 9. Procedural Dwarf Fortress-Style Rival Merchant Captain Factory
+# ---------------------------------------------------------------------------
+
+RIVAL_FIRST_NAMES = [
+    "Maelis", "Alden", "Boras", "Vespera", "Garrick", "Sybilla", "Tormund",
+    "Oswin", "Isolde", "Corvus", "Hilda", "Leopold", "Maren", "Dorian",
+    "Beatrix", "Fulk", "Soren", "Ysolde", "Cassian", "Elowen",
+]
+
+RIVAL_EPITHETS = [
+    "Copper-Thumb", "Iron-Ledger", "Salt-Tongue", "Half-Weight", "Red-Axle",
+    "Tallage-Dodger", "Silver-Scale", "Quick-Tarp", "Ash-Wheel", "Gold-Tooth",
+    "Bridge-Barter", "Flint-Purse", "Crow-Eye", "Mill-Rat", "Wax-Seal",
+]
+
+RIVAL_COMPANY_SUFFIXES = [
+    "Freight & Scale", "Wagon Consortium", "River Barges", "Iron Wheel",
+    "Gilded Compass", "March Carters", "Syndic Wain", "Lantern Caravan",
+    "Bell & Balance", "Crown Factors",
+]
+
+RIVAL_PAST_HISTORIES = [
+    "Disgraced Mint-Master expelled from {home} after auditing a baron's debased silver",
+    "Former Border Warden dismissed over an unpaid timber tithe, now running contraband tracks",
+    "Ruined Spice Heir rebuilding a shattered family counting-house one axle at a time",
+    "Ex-Quartermaster of the frontier levies who knows every quartermaster's bribe rate",
+    "Runaway Guild Apprentice who stole a ledger of rural mill prices before fleeing {home}",
+    "Widowed River-Barge Skipper who traded oars for heavy highland draft mules",
+    "Veteran Tax-Farmer driven out of {home} by angry bread-rioters three winters past",
+    "Quiet Monastery Cellarer who turned a knack for barley yields into cold mercantile steel",
+]
+
+RIVAL_BANNER_IMPRESSIONS = [
+    "tarred oak wagons flying a split copper-coin pennant",
+    "iron-shod wain-carts painted dark ochre with brass wolf-head wheel caps",
+    "sleek waxed-canvas drays trimmed with crimson guild tassels",
+    "mud-splattered highland carts slung with spare pine axles and lantern hooks",
+    "double-team freighters marked with a chalked balance-scale emblem",
+    "low-slung river drays smelling faintly of resin, clove, and wet hemp",
+]
+
+RIVAL_PERSONALITY_TRAITS = [
+    "Calculating", "Vindictive", "Jovial", "Superstitious",
+    "Tightfisted", "Daring", "Silver-Tongued", "Suspicious",
+]
+
+
+class ProceduralRivalFactory:
+    """
+    Generates persistent Dwarf Fortress-style RivalCaptain merchant rivals
+    with unique procedural names, past histories, caravan impressions, and archetypes.
+    """
+
+    @classmethod
+    def create_rival_captain(
+        cls,
+        start_city_id: str,
+        world: Any,
+        seed: int = 42,
+        caravan_id: Optional[str] = None,
+        forced_archetype: Optional[Any] = None,
+        forced_captain_name: Optional[str] = None,
+        forced_company_name: Optional[str] = None,
+        guild_id: Optional[str] = None,
+        gold_mult: float = 1.0,
+        reserved_first_names: Optional[Set[str]] = None,
+        reserved_companies: Optional[Set[str]] = None,
+    ) -> Any:
+        from .rivals import RivalCaptain, RivalArchetype
+
+        rng = random.Random(seed)
+        existing_names = {getattr(c, "captain_name", "") for c in getattr(world, "caravans", [])}
+        existing_firsts = {n.split()[0] for n in existing_names if n}
+        if reserved_first_names:
+            existing_firsts.update(reserved_first_names)
+        existing_companies = {getattr(c, "name", "") for c in getattr(world, "caravans", [])}
+        if reserved_companies:
+            existing_companies.update(reserved_companies)
+
+        if forced_captain_name:
+            captain_name = forced_captain_name
+        else:
+            captain_name = ""
+            avail_firsts = [fn for fn in RIVAL_FIRST_NAMES if fn not in existing_firsts] or list(RIVAL_FIRST_NAMES)
+            for _ in range(40):
+                cand = f"{rng.choice(avail_firsts)} {rng.choice(RIVAL_EPITHETS)}"
+                if cand not in existing_names:
+                    captain_name = cand
+                    break
+            if not captain_name:
+                captain_name = f"{rng.choice(avail_firsts)} {rng.choice(RIVAL_EPITHETS)}"
+
+        first_word = captain_name.split()[0]
+        if forced_company_name:
+            company_name = forced_company_name
+        else:
+            used_suffixes = {
+                c_name.split("'s ", 1)[1]
+                for c_name in existing_companies
+                if "'s " in c_name
+            }
+            avail_suffixes = [s for s in RIVAL_COMPANY_SUFFIXES if s not in used_suffixes] or list(RIVAL_COMPANY_SUFFIXES)
+            company_name = f"{first_word}'s {rng.choice(avail_suffixes)}"
+
+        if reserved_first_names is not None:
+            reserved_first_names.add(first_word)
+        if reserved_companies is not None:
+            reserved_companies.add(company_name)
+
+        archetype = forced_archetype or rng.choice(list(RivalArchetype))
+        home_city = world.cities.get(start_city_id)
+        home_name = home_city.name if home_city else start_city_id.title()
+        history = rng.choice(RIVAL_PAST_HISTORIES).format(home=home_name)
+        banner = rng.choice(RIVAL_BANNER_IMPRESSIONS)
+        traits = rng.sample(RIVAL_PERSONALITY_TRAITS, k=2)
+
+        # Archetype-aligned commodities, starting gold (400g-900g), and fleet size (1 wagon = 60 stone)
+        if archetype == RivalArchetype.ARTERIAL_STAPLE_HAULER:
+            prefs = [Commodity.GRAIN.value, Commodity.TIMBER.value, Commodity.IRON_ORE.value]
+            base_gold = rng.uniform(500.0, 760.0)
+            wagons = 1
+            guards = 2
+        elif archetype == RivalArchetype.CRISIS_VULTURE:
+            prefs = [Commodity.GRAIN.value, Commodity.WEAPONS.value, Commodity.SALT_SPICE.value, Commodity.TIMBER.value]
+            base_gold = rng.uniform(680.0, 900.0)
+            wagons = 1
+            guards = 3
+        elif archetype == RivalArchetype.CUTTHROAT_SYNDIC:
+            prefs = [Commodity.SALT_SPICE.value, Commodity.WEAPONS.value, Commodity.IRON_ORE.value]
+            base_gold = rng.uniform(620.0, 880.0)
+            wagons = 1
+            guards = 3
+        else:  # FRONTIER_OPPORTUNIST
+            prefs = [
+                Commodity.GRAIN.value,
+                Commodity.TIMBER.value,
+                Commodity.IRON_ORE.value,
+                Commodity.FINE_FLOUR.value,
+                Commodity.WROUGHT_IRON.value,
+                Commodity.SEASONED_PLANKS.value,
+            ]
+            base_gold = rng.uniform(420.0, 680.0)
+            wagons = 1
+            guards = 2
+
+        resolved_guild = guild_id
+        if not resolved_guild and hasattr(world, "get_guilds_in_city"):
+            g_list = world.get_guilds_in_city(start_city_id)
+            if g_list:
+                resolved_guild = g_list[0].guild_id
+
+        cid = caravan_id or f"rival_{captain_name.lower().replace(' ', '_').replace('-', '_')}_{abs(seed) % 9999}"
+        return RivalCaptain(
+            caravan_id=cid,
+            name=company_name,
+            captain_name=captain_name,
+            start_city=start_city_id,
+            home_city_id=start_city_id,
+            gold=round(base_gold * gold_mult, 1),
+            wagon_count=wagons,
+            guards=guards,
+            preferred_commodities=prefs,
+            guild_id=resolved_guild,
+            past_history=history,
+            banner_impression=banner,
+            archetype=archetype,
+            personality_traits=traits,
+        )
+
+    @classmethod
+    def create_initial_home_rivals(cls, world: Any, seed: int = 42) -> List[Any]:
+        """
+        Generates 4 distinct starting Rival Merchant Captains — one of each archetype —
+        distributed across the Home Realm's main towns so every style of competition is alive on Day 1!
+        """
+        from .rivals import RivalArchetype
+
+        home_hubs = [
+            cid for cid, c in world.cities.items()
+            if c.tier != SettlementTier.BORDER_GATE
+        ]
+        if not home_hubs:
+            home_hubs = list(world.cities.keys())
+
+        archetypes = [
+            (RivalArchetype.ARTERIAL_STAPLE_HAULER, "oakhaven" if "oakhaven" in home_hubs else home_hubs[0]),
+            (RivalArchetype.CRISIS_VULTURE, "kraghold" if "kraghold" in home_hubs else home_hubs[1 % len(home_hubs)]),
+            (RivalArchetype.CUTTHROAT_SYNDIC, "vaelis" if "vaelis" in home_hubs else home_hubs[2 % len(home_hubs)]),
+            (RivalArchetype.FRONTIER_OPPORTUNIST, "dunmere" if "dunmere" in home_hubs else home_hubs[3 % len(home_hubs)]),
+        ]
+        rivals = []
+        used_firsts: Set[str] = set()
+        used_companies: Set[str] = set()
+        for idx, (arch, start_cid) in enumerate(archetypes):
+            rc = cls.create_rival_captain(
+                start_city_id=start_cid,
+                world=world,
+                seed=seed + idx * 137 + 19,
+                caravan_id=f"rival_home_{idx + 1}",
+                forced_archetype=arch,
+                reserved_first_names=used_firsts,
+                reserved_companies=used_companies,
+            )
+            rivals.append(rc)
+        return rivals
+
 
 
 

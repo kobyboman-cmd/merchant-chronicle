@@ -15,7 +15,10 @@ from tests.test_engine import (
 from tests.test_guilds import TestMerchantGuilds
 from tests.test_wagon_layover import TestWagonLayover
 from tests.test_cartographer import TestCartographer
+from tests.test_gatehouse import TestGatehouseCustoms
 from tests.test_realms_and_satellites import TestRealmsAndSatellites
+from tests.test_rivals_and_equilibrium import TestRivalsAndEquilibrium
+from tests.test_draft_and_speculation import TestDraftAndSpeculation
 
 if __name__ == "__main__":
     unittest.main()

@@ -49,6 +49,10 @@ def check_and_generate_road_crisis(
     Returns a RoadCrisis if an encounter occurs, else None.
     """
     total_danger = min(0.95, road.danger_level + weather_risk)
+    # Riding in convoy with an allied Rival Captain suppresses roadside bandit/monster encounters
+    convoy_guards = getattr(player, "convoy_bonus_guards", 0)
+    if convoy_guards > 0:
+        total_danger = max(0.05, total_danger - min(0.25, convoy_guards * 0.06))
     # Roll for crisis encounter
     if random.random() > total_danger * 0.45:
         return None
@@ -188,8 +192,11 @@ def resolve_road_crisis(
 
     if crisis.crisis_type == "BANDIT_TOLL":
         if option_id == 1:
-            # Shield wall / fight
-            total_skill = sum(m.combat_skill for m in mercs)
+            # Shield wall / fight (include allied convoy guards from a friendly Rival Captain!)
+            convoy_guards = getattr(player, "convoy_bonus_guards", 0)
+            total_skill = sum(m.combat_skill for m in mercs) + (convoy_guards * 3)
+            if convoy_guards > 0:
+                trait_reactions.append(f"Allied convoy escorts (+{convoy_guards} blades) bolstered your wagon shield wall!")
 
             for m in mercs:
                 if m.has_trait("Extortionist") or m.has_trait("Greedy"):

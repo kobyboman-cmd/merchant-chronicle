@@ -57,27 +57,28 @@ class TestDominoEngine(unittest.TestCase):
 
     def test_procedural_root_shock_generator_and_determinism(self):
         """
-        Verify that root shocks are generated procedurally every 5-8 days with parent_event_id=None,
-        and that seeding produces deterministic, reproducible shock sequences.
+        Verify that Major Economic Earthquakes are generated procedurally every 12-18 days
+        (first on Day 6-10) with parent_event_id=None, and that seeding produces deterministic,
+        reproducible shock sequences.
         """
         sim1 = SimulationEngine(seed=999)
-        # Advance 25 days
+        # Advance 40 days to observe 2-4 paced tectonic shocks
         shocks_sim1 = []
-        for _ in range(25):
+        for _ in range(40):
             telem = sim1.step_one_day(skip_crisis_check=True)
             for evt in telem.get("domino_events", []):
                 if evt.event_type == "ROOT_SHOCK":
                     shocks_sim1.append((telem["day"], evt.event_id, evt.truth_summary))
                     self.assertIsNone(evt.parent_event_id)
 
-        # Should have generated between 3 and 5 root shocks across 25 days
-        self.assertGreaterEqual(len(shocks_sim1), 3)
-        self.assertLessEqual(len(shocks_sim1), 6)
+        # Should have generated between 2 and 4 major economic earthquakes across 40 days
+        self.assertGreaterEqual(len(shocks_sim1), 2)
+        self.assertLessEqual(len(shocks_sim1), 4)
 
         # Identical seed must produce the exact same sequence of shocks
         sim2 = SimulationEngine(seed=999)
         shocks_sim2 = []
-        for _ in range(25):
+        for _ in range(40):
             telem = sim2.step_one_day(skip_crisis_check=True)
             for evt in telem.get("domino_events", []):
                 if evt.event_type == "ROOT_SHOCK":

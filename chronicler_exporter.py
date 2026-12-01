@@ -115,7 +115,12 @@ def export_chronicle_payload(
         e.to_dict() for e in all_events if e.event_type in ("REFUGEE_WAVE", "CITY_COLLAPSED_TO_RUINS", "CITY_GROWTH_UPGRADE", "ROYAL_TOWN_CHARTER_GRANTED")
     ]
     customs_incidents = [
-        e.to_dict() for e in all_events if e.event_type in ("CUSTOMS_AUDIT_CAUGHT", "PUNITIVE_GATE_TOLL_DECREE", "EMERGENCY_FREE_PORT_DECREE")
+        e.to_dict() for e in all_events if e.event_type in (
+            "GATE_DECLARATION_ACCEPTED",
+            "CUSTOMS_AUDIT_CAUGHT",
+            "PUNITIVE_GATE_TOLL_DECREE",
+            "EMERGENCY_FREE_PORT_DECREE",
+        )
     ]
     road_and_bridge_incidents = [
         e.to_dict() for e in all_events if e.event_type in (
@@ -146,6 +151,64 @@ def export_chronicle_payload(
             "TAX_FARM_LEASE_ACQUIRED",
         )
     ]
+    rival_events = [
+        e.to_dict() for e in all_events if e.event_type in (
+            "RIVAL_FLEET_EXPANDED",
+            "RIVAL_MERCHANT_BANKRUPTED",
+            "RIVAL_UPSTART_EMERGED",
+            "RIVAL_GRUDGE_FORMED",
+            "ROADSIDE_CARAVAN_ENCOUNTER",
+            "FALSE_TAVERN_RUMOR",
+        )
+    ]
+    animal_and_speculation_events = [
+        e.to_dict() for e in all_events if e.event_type in (
+            "HORSE_SHOE_THROWN",
+            "DRAFT_ANIMAL_LAME",
+            "DRAFT_TEAM_UPGRADED",
+            "PYRITE_BUBBLE_CASHED_OUT",
+            "CAUGHT_IN_MANIA_CRASH",
+            "CURRENCY_SPECULATION_COUP",
+            "CURRENCY_SPECULATION_LOSS",
+            "CUSTOMS_AUCTION_WIN",
+            "CUSTOMS_AUCTION_LOSS",
+            "UNDERWRITING_WAGER_WON",
+            "UNDERWRITING_WAGER_LOST",
+        )
+    ]
+
+    # Compile Persistent DF-Style Rival Merchant Captains & Regional Standings
+    from engine.guilds import calculate_player_net_worth
+    rival_captains = [
+        c.to_dict(world) if hasattr(c, "to_dict") else {"caravan_id": c.caravan_id, "company_name": c.name, "gold": round(c.gold, 2)}
+        for c in getattr(engine, "caravans", [])
+    ]
+    regional_merchant_standings = sorted(
+        [
+            {
+                "name": player.name,
+                "is_player": True,
+                "archetype": "Independent Factor",
+                "wagon_count": 1,
+                "estimated_net_worth": round(calculate_player_net_worth(player, world), 1),
+                "status": "ACTIVE",
+            }
+        ] + [
+            {
+                "name": rc.get("captain_name", rc.get("company_name", "Rival")),
+                "company_name": rc.get("company_name", ""),
+                "is_player": False,
+                "archetype": rc.get("archetype", ""),
+                "wagon_count": rc.get("wagon_count", 1),
+                "estimated_net_worth": rc.get("estimated_net_worth", rc.get("gold", 0.0)),
+                "standing_toward_player": rc.get("standing_toward_player", "NEUTRAL"),
+                "status": rc.get("status", "ACTIVE"),
+            }
+            for rc in rival_captains
+        ],
+        key=lambda row: row["estimated_net_worth"],
+        reverse=True,
+    )
 
     # 7b. Compile Guild, Credit, & Tallage Status
     guild_memberships: Dict[str, Any] = {}
@@ -193,6 +256,23 @@ def export_chronicle_payload(
         for m in getattr(player, "active_scout_missions", [])
     ]
 
+    # 7d. Compile Living Draft Animal & Ephemeral Town Fevers
+    da = getattr(player, "draft_animal", None)
+    draft_animal_status = (
+        {
+            **da.to_dict(day=engine.current_day),
+            "livery_days_spent": getattr(player, "livery_days_spent", 0),
+        }
+        if da
+        else {}
+    )
+    fm = getattr(engine, "fever_manager", None)
+    town_fevers = {
+        "active": [f.to_dict() for f in fm.active_fevers.values()] if fm else [],
+        "history": list(fm.history) if fm else [],
+        "player_speculation_history": list(getattr(player, "speculation_history", [])),
+    }
+
     # 8. Build Complete Master Payload
     payload: Dict[str, Any] = {
         "metadata": {
@@ -232,7 +312,9 @@ def export_chronicle_payload(
                 ),
                 "customs_and_octroi_handling": (
                     "Incorporate the friction of medieval gatehouse tolls (octroi), customs audits, and contraband crackdowns. "
-                    "When audits caught the merchant under-declaring cargo, convey the tension, bribery attempts, or punitive fines levied at the city gates."
+                    "Use 'packing_profile' metadata from GATE_DECLARATION_ACCEPTED, CUSTOMS_AUDIT_CAUGHT, and border smuggling events "
+                    "to ground scenes in physical wagoncraft—such as concealing spice or weapon chests beneath cheap grain sacks and timber, "
+                    "or getting caught trying to bluff a gate clerk over uniform rows of identical sacks stacked in plain sight."
                 ),
                 "roads_and_bridges_handling": (
                     "Dramatize the physical hazards of the road: fens that bog heavy axles, stormy river crossings, "
@@ -253,6 +335,17 @@ def export_chronicle_payload(
                     "guild letters of surety, and wartime contraband inspections. Highlight Tereo-style rural villages breaking free of "
                     "predatory parent towns when flooded with hard gold coin, value-added milling at low-tax rural watermills/bloomeries, "
                     "and speculative municipal tax-farm leases."
+                ),
+                "rival_captains_handling": (
+                    "Treat the persistent Rival Merchant Captains as recurring Dwarf Fortress-style characters with distinct histories, "
+                    "banners, and grudges. Dramatize their fleet expansions, bankruptcies in taverns, roadside races, distress bargains, "
+                    "false tavern rumors, and bitter gatehouse tip-offs alongside the Regional Merchant Standings."
+                ),
+                "draft_animal_and_fevers_handling": (
+                    "Include the living draft team pulling Lawrence's wagon (stamina exhaustion, thrown iron shoes, livery layovers, "
+                    "oats vs straw, or swapping horses/oxen/mules at horse-fairs) as tangible Spice & Wolf roadcraft. Also dramatize any "
+                    "contained Town Fevers (pyrite crazes, Trenni-style currency debasement arbitrage, customs seizure auctions, and convoy "
+                    "underwriting wagers) directly from town_fevers and animal_and_speculation_events."
                 ),
             },
         },
@@ -286,6 +379,12 @@ def export_chronicle_payload(
         "road_and_bridge_incidents": road_and_bridge_incidents,
         "border_and_realm_events": border_and_realm_events,
         "rural_and_tax_events": rural_and_tax_events,
+        "rival_captains": rival_captains,
+        "regional_merchant_standings": regional_merchant_standings,
+        "rival_events": rival_events,
+        "draft_animal_status": draft_animal_status,
+        "town_fevers": town_fevers,
+        "animal_and_speculation_events": animal_and_speculation_events,
         "player_journey_log": journey_log,
         "verified_causal_chains": verified_causal_chains,
         "unresolved_mysteries": unresolved_mysteries,

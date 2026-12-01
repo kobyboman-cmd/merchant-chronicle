@@ -164,6 +164,134 @@ class WagonUpgrade(str, Enum):
     HIDDEN_SMUGGLER_COMPARTMENT = "HIDDEN_SMUGGLER_COMPARTMENT"  # Reduces customs audit suspicion by -15%
 
 
+class DraftAnimalType(str, Enum):
+    CART_HORSE = "Cart-Horse"
+    HEAVY_OX_TEAM = "Heavy Ox-Team"
+    MOUNTAIN_MULES = "Mountain Mules"
+
+
+class AnimalHealthStatus(str, Enum):
+    SOUND = "Sound"
+    FOOTSORE = "Footsore"
+    LAME = "Lame"
+
+
+DRAFT_ANIMAL_PROFILES: Dict[str, Dict[str, Any]] = {
+    DraftAnimalType.CART_HORSE.value: {
+        "speed_mult": 1.00,
+        "capacity": 60.0,
+        "base_stamina_drain": 14.0,
+        "base_shoe_wear": 10.0,
+        "mud_drain_mult": 1.15,
+        "crag_speed_mult": 1.00,
+        "crag_drain_mult": 1.20,
+        "crag_shoe_mult": 1.55,
+        "requires_shoeing": True,
+        "farrier_cost": 8.0,
+        "purchase_cost": 120.0,
+        "trade_in_value": 70.0,
+        "default_name": "Dapple Mare",
+        "description": "Balanced highway draft horse (1.0x speed, 60 stone capacity, moderate stamina & shoe wear).",
+    },
+    DraftAnimalType.HEAVY_OX_TEAM.value: {
+        "speed_mult": 0.80,
+        "capacity": 80.0,
+        "base_stamina_drain": 11.0,
+        "base_shoe_wear": 3.0,
+        "mud_drain_mult": 0.50,
+        "crag_speed_mult": 0.90,
+        "crag_drain_mult": 1.10,
+        "crag_shoe_mult": 1.10,
+        "requires_shoeing": False,
+        "farrier_cost": 4.0,
+        "purchase_cost": 240.0,
+        "trade_in_value": 150.0,
+        "default_name": "Brindle Ox-Team",
+        "description": "Slow heavy haulers (0.80x speed, +20 stone capacity = 80st, half stamina drain in mud, minimal shoeing).",
+    },
+    DraftAnimalType.MOUNTAIN_MULES.value: {
+        "speed_mult": 1.00,
+        "capacity": 50.0,
+        "base_stamina_drain": 11.5,
+        "base_shoe_wear": 6.5,
+        "mud_drain_mult": 0.85,
+        "crag_speed_mult": 1.15,
+        "crag_drain_mult": 0.70,
+        "crag_shoe_mult": 0.70,
+        "requires_shoeing": True,
+        "farrier_cost": 8.0,
+        "purchase_cost": 175.0,
+        "trade_in_value": 105.0,
+        "default_name": "Highland Mules",
+        "description": "Sure-footed pack string (50 stone capacity, +15% faster & resilient in Crag Highlands; Mule-Whisperer bonus).",
+    },
+}
+
+
+@dataclass
+class DraftAnimal:
+    """
+    Living draft animal pulling the merchant's trade wagon.
+    Tracks stamina, iron shoe wear, hoof health, and Well-Fed buffs.
+    """
+    name: str = "Dapple Mare"
+    animal_type: DraftAnimalType = DraftAnimalType.CART_HORSE
+    stamina: float = 100.0
+    shoe_condition: float = 100.0
+    health_status: AnimalHealthStatus = AnimalHealthStatus.SOUND
+    well_fed_until_day: int = 0
+    thrown_shoe: bool = False
+    days_driven: int = 0
+    milestones: List[Dict[str, Any]] = field(default_factory=list)
+
+    def get_profile(self) -> Dict[str, Any]:
+        key = self.animal_type.value if isinstance(self.animal_type, DraftAnimalType) else str(self.animal_type)
+        return DRAFT_ANIMAL_PROFILES.get(key, DRAFT_ANIMAL_PROFILES[DraftAnimalType.CART_HORSE.value])
+
+    def is_well_fed(self, day: int) -> bool:
+        return day <= self.well_fed_until_day
+
+    def get_travel_speed_multiplier(self, road: "Road", day: int, has_mule_whisperer: bool = False) -> float:
+        prof = self.get_profile()
+        mult = float(prof["speed_mult"])
+
+        if getattr(road, "terrain_type", None) == RoadTerrain.CRAG_HIGHLANDS:
+            mult *= float(prof["crag_speed_mult"])
+
+        if has_mule_whisperer:
+            mult *= 1.12 if self.animal_type == DraftAnimalType.MOUNTAIN_MULES else 1.06
+
+        if self.is_well_fed(day):
+            mult *= 1.10
+
+        if self.health_status == AnimalHealthStatus.LAME:
+            mult *= 0.55
+        elif self.health_status == AnimalHealthStatus.FOOTSORE or self.stamina < 25.0:
+            mult *= 0.70
+
+        if self.thrown_shoe or (prof["requires_shoeing"] and self.shoe_condition < 20.0):
+            mult *= 0.85
+
+        return round(max(0.35, mult), 3)
+
+    def to_dict(self, day: int = 1) -> Dict[str, Any]:
+        prof = self.get_profile()
+        return {
+            "name": self.name,
+            "animal_type": self.animal_type.value if isinstance(self.animal_type, DraftAnimalType) else str(self.animal_type),
+            "stamina": round(self.stamina, 1),
+            "shoe_condition": round(self.shoe_condition, 1),
+            "health_status": self.health_status.value if isinstance(self.health_status, AnimalHealthStatus) else str(self.health_status),
+            "well_fed_until_day": self.well_fed_until_day,
+            "well_fed_active": self.is_well_fed(day),
+            "thrown_shoe": self.thrown_shoe,
+            "days_driven": self.days_driven,
+            "capacity": float(prof["capacity"]),
+            "speed_mult": float(prof["speed_mult"]),
+            "milestones": list(self.milestones),
+        }
+
+
 @dataclass
 class Realm:
     """
@@ -602,6 +730,13 @@ class City:
     civic_traits: List[CivicTrait] = field(default_factory=list)
     discovered_civic_traits: List[CivicTrait] = field(default_factory=list)
     uncharted_leads: List[UnchartedLead] = field(default_factory=list)
+    # Verified Domino Crisis Registry ("Seasons of Fast and Feast" scarcity ceiling)
+    active_crises: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    is_river_severed: bool = False
+    # Recent player market sales (for rival undercut grudge detection within 2 days)
+    recent_player_sales: List[Dict[str, Any]] = field(default_factory=list)
+    # Disinformation rumors planted by Cutthroat Syndics / Bitter Rivals
+    false_rumors: List[Dict[str, Any]] = field(default_factory=list)
     last_cause: Dict[str, str] = field(default_factory=dict)
 
     def __post_init__(self):
@@ -663,6 +798,57 @@ class City:
     def get_cause(self, variable_name: str) -> Optional[str]:
         return self.last_cause.get(variable_name)
 
+    def register_crisis(
+        self,
+        crisis_type: str,
+        commodities: Optional[List[str]] = None,
+        until_day: int = 999,
+        event_id: Optional[str] = None,
+        severity: float = 1.0,
+    ):
+        """Registers a verified Domino Engine crisis unlocking the 2.5x-4.2x scarcity ceiling."""
+        self.active_crises[crisis_type] = {
+            "crisis_type": crisis_type,
+            "commodities": list(commodities) if commodities else list(RAW_COMMODITIES),
+            "until_day": int(until_day),
+            "event_id": event_id,
+            "severity": round(float(severity), 2),
+        }
+
+    def clear_crisis(self, crisis_type: str):
+        """Clears a resolved crisis so pricing snaps back to peacetime 0.60x-1.75x equilibrium."""
+        self.active_crises.pop(crisis_type, None)
+
+    def prune_expired_crises(self, day: int):
+        """Removes expired crises and stale player sale/false rumor logs."""
+        expired = [k for k, v in self.active_crises.items() if day > v.get("until_day", 999)]
+        for k in expired:
+            self.active_crises.pop(k, None)
+        if self.recent_player_sales:
+            self.recent_player_sales = [s for s in self.recent_player_sales if (day - s.get("day", 0)) <= 4]
+        if self.false_rumors:
+            self.false_rumors = [r for r in self.false_rumors if day <= r.get("expires_day", 0)]
+
+    def has_active_crisis(self, commodity: Optional[str] = None, current_day: Optional[int] = None) -> bool:
+        """Returns True if city has an active verified Domino crisis (optionally for a specific commodity)."""
+        if self.is_river_severed:
+            return True
+        for info in self.active_crises.values():
+            if current_day is not None and current_day > info.get("until_day", 999):
+                continue
+            if commodity is None or commodity in info.get("commodities", []):
+                return True
+        return False
+
+    def record_player_sale(self, day: int, commodity: str, quantity: float, price_drop_pct: float):
+        """Records a player commodity sale so arriving rival captains can detect being undercut."""
+        self.recent_player_sales.append({
+            "day": day,
+            "commodity": commodity,
+            "quantity": round(float(quantity), 2),
+            "price_drop_pct": round(float(price_drop_pct), 3),
+        })
+
     def has_civic_trait(self, trait: CivicTrait) -> bool:
         return trait in self.civic_traits
 
@@ -704,6 +890,8 @@ class City:
             "border_to_realm_id": self.border_to_realm_id,
             "civic_traits": [t.value if isinstance(t, CivicTrait) else str(t) for t in self.civic_traits],
             "discovered_civic_traits": [t.value if isinstance(t, CivicTrait) else str(t) for t in self.discovered_civic_traits],
+            "active_crises": list(self.active_crises.keys()),
+            "is_river_severed": self.is_river_severed,
             "uncharted_leads": [lead.to_dict() for lead in self.uncharted_leads],
             "inventory": {k: round(v, 1) for k, v in self.inventory.items()},
             "current_prices": {k: round(v, 2) for k, v in self.current_prices.items()},
