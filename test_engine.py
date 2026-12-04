@@ -19,6 +19,8 @@ from tests.test_gatehouse import TestGatehouseCustoms
 from tests.test_realms_and_satellites import TestRealmsAndSatellites
 from tests.test_rivals_and_equilibrium import TestRivalsAndEquilibrium
 from tests.test_draft_and_speculation import TestDraftAndSpeculation
+from tests.test_crises_and_layovers import TestCrisesAndLayovers
+from tests.test_web_client import TestWebClient
 
 if __name__ == "__main__":
     unittest.main()

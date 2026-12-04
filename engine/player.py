@@ -480,6 +480,12 @@ class Player:
         self.livery_days_spent: int = 0
         self.speculation_history: List[Dict[str, Any]] = []
 
+        # Per-journey Oregon Trail crisis deduplication & asynchronous city shop orders
+        self.crises_seen_this_leg: set[str] = set()
+        self.active_wagon_order: Optional[Dict[str, Any]] = None
+        self.active_livery_order: Optional[Dict[str, Any]] = None
+        self.active_mill_order: Optional[Dict[str, Any]] = None
+
         # Bonded Transit (Travers Pass) State
         self.bonded_transit_city: Optional[str] = None
         self.bonded_remaining_duty: float = 0.0
@@ -817,6 +823,11 @@ class Player:
         if not self.current_city:
             return False
 
+        # Cannot depart while wagon or draft animal is locked inside an active city shop order
+        locked, _ = self.has_departure_lock()
+        if locked:
+            return False
+
         road = world.get_road_between(self.current_city, target_city_id)
         if not road:
             return False
@@ -830,6 +841,7 @@ class Player:
         self.midpoint_hit = False
         self.convoy_bonus_guards = 0
         self.encountered_rivals_on_road.clear()
+        self.crises_seen_this_leg.clear()
 
         if pace:
             self.caravan_pace = pace
@@ -857,7 +869,7 @@ class Player:
         )
         return True
 
-    def tick_day(self, world: WorldGraph, ledger: CausalLedger, day: int):
+    def tick_day(self, world: WorldGraph, ledger: CausalLedger, day: int, auto_resolve_arrival: bool = True):
         """
         Advances 1 day for player: price aging, mercenary payroll deduction, and road movement.
         """
@@ -1293,7 +1305,7 @@ class Player:
                 self.pending_arrival_encounter = encounter
 
                 # Headless / automated fallback: auto-resolve encounter so background simulations don't freeze
-                if encounter:
+                if encounter and auto_resolve_arrival:
                     if isinstance(encounter, ReeveEncounter):
                         if encounter.reputation_passed:
                             encounter.resolve_reputation_pass(self, dest, ledger, day)
@@ -1334,6 +1346,7 @@ class Player:
                 self.road_progress_days = 0.0
                 self.convoy_bonus_guards = 0
                 self.encountered_rivals_on_road.clear()
+                self.crises_seen_this_leg.clear()
         elif self.current_city:
             # Passive unhitched yard recovery in town (lighter than paid Livery Stable care)
             if self.draft_animal.stamina < 75.0:
@@ -2420,6 +2433,9 @@ class Player:
         if city.tier not in (SettlementTier.TOWN, SettlementTier.METROPOLIS):
             return False, f"Horse-Fairs capable of trading draft teams only operate in Towns and Metropolises."
 
+        if self.active_livery_order:
+            return False, f"Cannot swap {self.draft_animal.name} at the Horse-Fair while they are dropped off in Livery."
+
         if new_type == self.draft_animal.animal_type:
             return False, f"Your wagon is already pulled by {new_type.value}."
 
@@ -2497,6 +2513,332 @@ class Player:
             details={"old_type": old_type.value, "new_type": new_type.value, "net_cost": net_cost, "capacity": new_capacity},
         )
         return True, summary
+
+    # -------------------------------------------------------------------------
+    # Asynchronous City Work Orders & Parallel Layover Timers
+    # -------------------------------------------------------------------------
+
+    def has_departure_lock(self) -> Tuple[bool, List[str]]:
+        """Returns (is_locked, human_readable_reasons) when horse or wagon is dropped off in town."""
+        reasons: List[str] = []
+        if getattr(self, "active_wagon_order", None):
+            wo = self.active_wagon_order
+            reasons.append(f"Wagon is in {wo['city_name']} Wheelwright's Yard ({wo['description']}, ready Day {wo['completion_day']})")
+        if getattr(self, "active_livery_order", None):
+            lo = self.active_livery_order
+            reasons.append(f"{self.draft_animal.name} is stabled in {lo['city_name']} Livery ({lo['description']}, ready Day {lo['completion_day']})")
+        return (len(reasons) > 0), reasons
+
+    def start_wagon_order(
+        self,
+        order_type: str,
+        city: City,
+        day: int,
+        cost: float,
+        duration_days: int,
+        target_condition: float = 100.0,
+        repair_amount: float = 0.0,
+        upgrade_name: Optional[str] = None,
+        description: str = "",
+    ) -> Tuple[bool, str]:
+        """Drops wagon off at Wheelwright's Yard (0 instant days; ticks in parallel)."""
+        if self.active_wagon_order:
+            return False, f"Wagon already has an active work order ({self.active_wagon_order['description']}, ready Day {self.active_wagon_order['completion_day']})."
+        if order_type == "UPGRADE" and upgrade_name and upgrade_name in self.wagon_upgrades:
+            return False, f"Upgrade '{upgrade_name}' is already installed."
+        cost = round(float(cost), 2)
+        if self.gold < cost:
+            return False, f"Insufficient coin for wheelwright drop-off ({cost:.1f}g needed, have {self.gold:.1f}g)."
+
+        self.gold = round(self.gold - cost, 2)
+        city.wealth = round(city.wealth + cost, 2)
+        dur = max(1, int(duration_days))
+        desc = description or (upgrade_name.replace("_", " ").title() if upgrade_name else order_type.title())
+
+        self.active_wagon_order = {
+            "city_id": city.city_id,
+            "city_name": city.name,
+            "order_type": order_type,
+            "target_condition": float(target_condition),
+            "repair_amount": float(repair_amount),
+            "upgrade_name": upgrade_name,
+            "cost_paid": cost,
+            "start_day": day,
+            "duration_days": dur,
+            "completion_day": day + dur,
+            "description": desc,
+        }
+        summary = (
+            f"Dropped wagon off at {city.name}'s Wheelwright Yard for [{desc}] ({cost:.1f}g paid upfront). "
+            f"Ready in {dur} day(s) on Day {day + dur}; free to pass time in town!"
+        )
+        self.log_journey(
+            day=day,
+            location_id=city.city_id,
+            action_type="WAGON_DROPPED_OFF",
+            summary=summary,
+            details=dict(self.active_wagon_order),
+        )
+        return True, summary
+
+    def start_livery_order(
+        self,
+        feed_type: str,
+        city: City,
+        day: int,
+        duration_days: int = 1,
+        include_farrier: bool = False,
+    ) -> Tuple[bool, str]:
+        """Drops draft animal off at Livery Stable / Farrier (0 instant days; ticks in parallel)."""
+        if self.active_livery_order:
+            return False, f"{self.draft_animal.name} is already stabled ({self.active_livery_order['description']}, ready Day {self.active_livery_order['completion_day']})."
+
+        dur = max(1, int(duration_days))
+        feed_key = (feed_type or "STANDARD").upper()
+        prof = self.draft_animal.get_profile()
+        farrier_cost = float(prof.get("farrier_cost", 8.0)) if include_farrier else 0.0
+
+        if feed_key == "PRIME_OATS":
+            feed_cost = 10.0 if dur == 1 else round(10.0 + 6.0 * (dur - 1), 1)
+            gain = 85.0 * dur
+            target_stamina = min(100.0, round(self.draft_animal.stamina + gain, 1))
+            if dur >= 2:
+                target_stamina = 100.0
+            feed_label = "Prime Oats & Mash"
+        else:
+            feed_key = "STANDARD"
+            feed_cost = round(3.0 * dur, 1)
+            gain = 45.0 * dur
+            target_stamina = min(100.0, round(self.draft_animal.stamina + gain, 1))
+            feed_label = "Straw & Hay"
+
+        total_cost = round(feed_cost + farrier_cost, 2)
+        if self.gold < total_cost:
+            return False, f"Insufficient coin for Livery drop-off ({total_cost:.1f}g needed, have {self.gold:.1f}g)."
+
+        self.gold = round(self.gold - total_cost, 2)
+        city.wealth = round(city.wealth + total_cost, 2)
+
+        desc = f"{dur}d {feed_label}" + (" + Farrier Shoeing" if include_farrier else "")
+        self.active_livery_order = {
+            "city_id": city.city_id,
+            "city_name": city.name,
+            "feed_type": feed_key,
+            "target_stamina": target_stamina,
+            "shoe_repaired": bool(include_farrier),
+            "grant_well_fed": (feed_key == "PRIME_OATS"),
+            "cost_paid": total_cost,
+            "start_day": day,
+            "duration_days": dur,
+            "completion_day": day + dur,
+            "description": desc,
+        }
+        summary = (
+            f"Stabled {self.draft_animal.name} at {city.name}'s Livery ({desc}, {total_cost:.1f}g paid upfront). "
+            f"Ready in {dur} day(s) on Day {day + dur}."
+        )
+        self.log_journey(
+            day=day,
+            location_id=city.city_id,
+            action_type="HORSE_DROPPED_OFF",
+            summary=summary,
+            details=dict(self.active_livery_order),
+        )
+        return True, summary
+
+    def start_mill_order(
+        self,
+        city: City,
+        quantity: float,
+        day: int,
+    ) -> Tuple[bool, str]:
+        """Drops raw cargo off at a Watermill / Bloomery / Sawpit (0 instant days; ticks in parallel)."""
+        if self.active_mill_order:
+            return False, f"Mill order already in progress ({self.active_mill_order['description']}, ready Day {self.active_mill_order['completion_day']})."
+
+        fac = getattr(city, "facility_type", RuralFacilityType.NONE)
+        if fac == RuralFacilityType.NONE:
+            return False, f"{city.name} has no processing facility."
+        fac_key = fac.value if hasattr(fac, "value") else str(fac)
+        recipe = PROCESSING_RECIPES.get(fac_key)
+        if not recipe:
+            return False, f"Unknown processing recipe for {fac_key}."
+
+        qty = round(float(quantity), 2)
+        if qty <= 0.0:
+            return False, "Quantity must be positive."
+
+        in_comm = recipe["input_commodity"]
+        out_comm = recipe["output_commodity"]
+        fuel_comm = recipe["fuel_commodity"]
+        fuel_needed = round(qty * recipe["fuel_ratio"], 2) if fuel_comm else 0.0
+
+        if self.inventory.get(in_comm, 0.0) < qty:
+            return False, f"Insufficient {in_comm}: need {qty:.1f}, carry {self.inventory.get(in_comm, 0.0):.1f}."
+        if fuel_comm and self.inventory.get(fuel_comm, 0.0) < fuel_needed:
+            return False, f"Insufficient {fuel_comm} fuel: need {fuel_needed:.1f}, carry {self.inventory.get(fuel_comm, 0.0):.1f}."
+
+        fee, is_urban_taxed = EconomyEngine.calculate_refining_fee(city)
+        if self.gold < fee:
+            return False, f"Insufficient coin for milling fee ({fee:.1f}g needed, have {self.gold:.1f}g)."
+
+        dur = max(1, int(recipe.get("days_required", 1)))
+        self.gold = round(self.gold - fee, 2)
+        city.wealth = round(city.wealth + fee, 2)
+        self.inventory[in_comm] = max(0.0, round(self.inventory[in_comm] - qty, 2))
+        if fuel_comm and fuel_needed > 0:
+            self.inventory[fuel_comm] = max(0.0, round(self.inventory[fuel_comm] - fuel_needed, 2))
+
+        self.active_mill_order = {
+            "city_id": city.city_id,
+            "city_name": city.name,
+            "facility_type": fac_key,
+            "input_good": in_comm,
+            "output_good": out_comm,
+            "qty": qty,
+            "fuel_good": fuel_comm,
+            "fuel_used": fuel_needed,
+            "cost_paid": fee,
+            "is_urban_taxed": is_urban_taxed,
+            "start_day": day,
+            "duration_days": dur,
+            "completion_day": day + dur,
+            "description": f"{qty:.0f} {in_comm} -> {out_comm}",
+        }
+        summary = (
+            f"Left {qty:.1f} {in_comm} at {city.name}'s {fac_key} ({fee:.1f}g paid). "
+            f"{qty:.1f} {out_comm} will be ready on Day {day + dur}."
+        )
+        self.log_journey(
+            day=day,
+            location_id=city.city_id,
+            action_type="MILL_BATCH_DROPPED_OFF",
+            summary=summary,
+            details=dict(self.active_mill_order),
+        )
+        return True, summary
+
+    def pull_gear_out_early(self, day: int, ledger: Optional[CausalLedger] = None) -> Tuple[bool, str]:
+        """
+        Emergency override releasing active wagon/livery shop locks immediately,
+        forfeiting unfinished repair/upgrade/stamina work.
+        """
+        locked, _ = self.has_departure_lock()
+        if not locked:
+            return False, "No active wagon or livery orders are holding your departure."
+
+        notes: List[str] = []
+        if self.active_wagon_order:
+            wo = self.active_wagon_order
+            elapsed = max(0, day - wo["start_day"])
+            if wo["order_type"] != "UPGRADE" and elapsed > 0:
+                frac = min(0.5, elapsed / max(1, wo["duration_days"]) * 0.5)
+                partial = round(wo.get("repair_amount", 20.0) * frac, 1)
+                if partial > 0:
+                    self.wagon_condition = min(wo["target_condition"], round(self.wagon_condition + partial, 1))
+                    if self.wagon_condition >= 40.0:
+                        self.stranded_breakdown = None
+            notes.append(f"pulled wagon early from {wo['city_name']} ({wo['description']} forfeited)")
+            self.active_wagon_order = None
+
+        if self.active_livery_order:
+            lo = self.active_livery_order
+            elapsed = max(0, day - lo["start_day"])
+            if elapsed > 0:
+                self.draft_animal.stamina = min(100.0, round(self.draft_animal.stamina + 20.0, 1))
+            notes.append(f"unhitched {self.draft_animal.name} early from {lo['city_name']} Livery (remaining care forfeited)")
+            self.active_livery_order = None
+
+        summary = f"Emergency Departure Override on Day {day}: " + "; ".join(notes) + "."
+        self.log_journey(
+            day=day,
+            location_id=self.current_city or "city",
+            action_type="SHOP_ORDER_PULLED_EARLY",
+            summary=summary,
+            details={"notes": notes},
+        )
+        return True, summary
+
+    def tick_city_work_orders(
+        self,
+        world: WorldGraph,
+        ledger: Optional[CausalLedger],
+        current_day: int,
+    ) -> List[str]:
+        """
+        Advances and resolves asynchronous city shop/livery/mill orders in parallel.
+        Returns completion alert messages for any orders that finished on or before `current_day`.
+        """
+        alerts: List[str] = []
+
+        # 1. Wheelwright Wagon Order
+        wo = getattr(self, "active_wagon_order", None)
+        if wo and current_day >= wo["completion_day"]:
+            cid = wo["city_id"]
+            if wo["order_type"] == "UPGRADE" and wo.get("upgrade_name"):
+                upg = wo["upgrade_name"]
+                self.wagon_upgrades.add(upg)
+                self.wheelwright_days_spent += wo["duration_days"]
+                msg = f"Wheelwright Completed ({wo['city_name']}): Installed [{upg}] on your trade wagon!"
+                act = "WAGON_UPGRADED"
+            else:
+                old_cond = self.wagon_condition
+                cap = float(wo.get("target_condition", 100.0))
+                amt = float(wo.get("repair_amount", 100.0))
+                self.wagon_condition = min(cap, round(self.wagon_condition + amt, 1))
+                if self.wagon_condition >= 40.0:
+                    self.stranded_breakdown = None
+                self.wheelwright_days_spent += wo["duration_days"]
+                msg = (
+                    f"Wheelwright Completed ({wo['city_name']}): {wo['description']} finished — "
+                    f"Wagon Condition {old_cond:.1f}% -> {self.wagon_condition:.1f}%!"
+                )
+                act = "WAGON_REPAIRED"
+            self.log_journey(day=current_day, location_id=cid, action_type=act, summary=msg, details=dict(wo))
+            alerts.append(msg)
+            self.active_wagon_order = None
+
+        # 2. Livery Stable & Farrier Order
+        lo = getattr(self, "active_livery_order", None)
+        if lo and current_day >= lo["completion_day"]:
+            cid = lo["city_id"]
+            old_stam = self.draft_animal.stamina
+            self.draft_animal.stamina = max(self.draft_animal.stamina, min(100.0, float(lo["target_stamina"])))
+            if lo.get("grant_well_fed"):
+                self.draft_animal.health_status = AnimalHealthStatus.SOUND
+                self.draft_animal.well_fed_until_day = max(self.draft_animal.well_fed_until_day, current_day + 2)
+            else:
+                if self.draft_animal.health_status == AnimalHealthStatus.FOOTSORE:
+                    self.draft_animal.health_status = AnimalHealthStatus.SOUND
+                elif self.draft_animal.health_status == AnimalHealthStatus.LAME and lo["duration_days"] >= 2:
+                    self.draft_animal.health_status = AnimalHealthStatus.SOUND
+            if lo.get("shoe_repaired"):
+                self.draft_animal.shoe_condition = 100.0
+                self.draft_animal.thrown_shoe = False
+            self.livery_days_spent += lo["duration_days"]
+            msg = (
+                f"Livery Completed ({lo['city_name']}): {self.draft_animal.name} rested & fed ({lo['description']}). "
+                f"Stamina {old_stam:.0f}% -> {self.draft_animal.stamina:.0f}%, Shoes {self.draft_animal.shoe_condition:.0f}%!"
+            )
+            self.log_journey(day=current_day, location_id=cid, action_type="LIVERY_STABLE_CARE", summary=msg, details=dict(lo))
+            alerts.append(msg)
+            self.active_livery_order = None
+
+        # 3. Rural Processing Mill / Bloomery / Sawpit Order
+        mo = getattr(self, "active_mill_order", None)
+        if mo and current_day >= mo["completion_day"]:
+            cid = mo["city_id"]
+            out_comm = mo["output_good"]
+            qty = float(mo["qty"])
+            self.inventory[out_comm] = round(self.inventory.get(out_comm, 0.0) + qty, 2)
+            msg = (
+                f"Mill Completed ({mo['city_name']}): Refined {qty:.1f} {out_comm} loaded onto your wagon!"
+            )
+            self.log_journey(day=current_day, location_id=cid, action_type="CARGO_REFINED", summary=msg, details=dict(mo))
+            alerts.append(msg)
+            self.active_mill_order = None
+
+        return alerts
 
     # -------------------------------------------------------------------------
     # Merchant Guilds, Counting-House Banking, Credit, & Tallage

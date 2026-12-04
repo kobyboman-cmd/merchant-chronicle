@@ -272,7 +272,8 @@ def repay_promissory_loan(
     else:
         remainder = total_due - player.gold
         player.gold = 0.0
-        player.guild_bank_balances[guild.guild_id] -= remainder
+        cur_bal = player.guild_bank_balances.get(guild.guild_id, 0.0)
+        player.guild_bank_balances[guild.guild_id] = max(0.0, round(cur_bal - remainder, 2))
 
     loan.status = "REPAID_IN_FULL"
     player.active_loan = None
@@ -328,7 +329,8 @@ def process_loan_default(
     # 1. Seize guild bank balance
     bank_balance = player.guild_bank_balances.get(guild.guild_id, 0.0)
     seized_bank = min(total_due, bank_balance)
-    player.guild_bank_balances[guild.guild_id] -= seized_bank
+    if seized_bank > 0.0:
+        player.guild_bank_balances[guild.guild_id] = max(0.0, round(bank_balance - seized_bank, 2))
     remaining_debt = total_due - seized_bank
 
     # 2. Fire-sale cargo repossession at 50% valuation
@@ -463,7 +465,9 @@ def withdraw_guild_bank(
     wire_fee = round(amount * wire_fee_rate, 2)
     net_received = round(amount - wire_fee, 2)
 
-    player.guild_bank_balances[guild.guild_id] -= amount
+    player.guild_bank_balances[guild.guild_id] = max(
+        0.0, round(player.guild_bank_balances.get(guild.guild_id, 0.0) - amount, 2)
+    )
     player.gold += net_received
 
     msg = f"Withdrew {amount:.1f}g from {guild.name}."

@@ -1,0 +1,1349 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>The Merchant Chronicle — Illuminated Ledger &amp; Itinerary</title>
+  <style>
+    :root {
+      --parchment-bg: #f7eba8;
+      --parchment-mid: #ecd882;
+      --parchment-light: #fcf5cb;
+      --parchment-deep: #dfc26d;
+      --ink-dark: #2b1c10;
+      --ink-muted: #5b4027;
+      --harvest-gold: #e39a2b;
+      --gold-bright: #f4c14e;
+      --gold-dark: #8e5612;
+      --emerald-vine: #4c9135;
+      --emerald-dark: #1d3c1c;
+      --magenta-bud: #c22563;
+      --mauve-frame: #c36c9c;
+      --mauve-dark: #7d365c;
+      --pastoral-green: #5c7a3e;
+      --burnt-orange: #c95d27;
+      --crimson-seal: #a12926;
+      --indigo-night: #252754;
+      --border-wood: #5e3b1b;
+    }
+
+    * {
+      box-sizing: border-box;
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      overflow: hidden;
+      font-family: "Palatino Linotype", "Book Antiqua", Georgia, serif;
+      color: var(--ink-dark);
+      /* Sunlit clouded butter-cream parchment backdrop (ref: 195617, 200134) */
+      background-color: #f6e79f;
+      background-image:
+        radial-gradient(ellipse at 18% 22%, rgba(255, 251, 224, 0.85) 0%, transparent 45%),
+        radial-gradient(ellipse at 78% 18%, rgba(229, 191, 93, 0.35) 0%, transparent 42%),
+        radial-gradient(ellipse at 52% 65%, rgba(255, 249, 214, 0.65) 0%, transparent 50%),
+        radial-gradient(ellipse at 85% 82%, rgba(217, 173, 72, 0.35) 0%, transparent 45%),
+        radial-gradient(ellipse at 12% 84%, rgba(217, 173, 72, 0.32) 0%, transparent 40%);
+    }
+
+    body.night-tint {
+      background-color: #211f48;
+      --parchment-bg: #e4d9c0;
+      --parchment-mid: #cfc09f;
+      --parchment-light: #f2ebd8;
+    }
+
+    /* Hidden SVG vector asset & filter bank */
+    #art-defs {
+      position: absolute;
+      width: 0;
+      height: 0;
+      overflow: hidden;
+      pointer-events: none;
+    }
+
+    /* Full-Viewport Braided Golden Wheat, Emerald Vine & Magenta Bud Frame */
+    .storybook-frame {
+      position: relative;
+      width: 100vw;
+      height: 100vh;
+      padding: 24px 26px;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .frame-scrollwork {
+      position: fixed;
+      inset: 0;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      z-index: 40;
+    }
+
+    /* Main 60% / 40% Illuminated Split */
+    .chronicle-shell {
+      position: relative;
+      z-index: 10;
+      flex: 1;
+      min-height: 0;
+      display: grid;
+      grid-template-columns: 60fr 40fr;
+      gap: 13px;
+      background:
+        radial-gradient(circle at 25% 30%, rgba(255, 251, 226, 0.72), transparent 55%),
+        radial-gradient(circle at 80% 75%, rgba(227, 184, 83, 0.28), transparent 55%),
+        linear-gradient(160deg, var(--parchment-light) 0%, var(--parchment-bg) 52%, var(--parchment-mid) 100%);
+      border: 2.5px solid var(--gold-dark);
+      box-shadow:
+        inset 0 0 0 2px #f6d574,
+        inset 0 0 34px rgba(142, 86, 18, 0.22),
+        0 8px 26px rgba(43, 28, 16, 0.28);
+      border-radius: 12px;
+      padding: 11px;
+      overflow: hidden;
+    }
+
+    /* Left 60% Map Sketchbook */
+    .map-panel {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      background: #faefb9;
+      border: 2px solid var(--border-wood);
+      border-radius: 8px;
+      box-shadow: inset 0 0 26px rgba(176, 130, 44, 0.22);
+      overflow: hidden;
+    }
+
+    .sketchbook-ribbon {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 6px 11px;
+      background: linear-gradient(90deg, #f0d174 0%, #fbf0b8 50%, #f0d174 100%);
+      border-bottom: 2px solid var(--border-wood);
+      z-index: 5;
+    }
+
+    .ribbon-title {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-weight: 700;
+      font-size: 14.5px;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      color: var(--ink-dark);
+    }
+
+    .ribbon-controls {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+      align-items: center;
+    }
+
+    /* Mauve-Rose Panoramic Vignette Strip (ref: 195706, 195727, 195756) */
+    .scene-strip-wrap {
+      padding: 6px 8px 4px 8px;
+      background: linear-gradient(180deg, rgba(252, 244, 200, 0.9), rgba(247, 235, 168, 0.65));
+      border-bottom: 1.5px dashed #b98b3f;
+      z-index: 4;
+    }
+
+    .scene-strip-wrap.hidden {
+      display: none;
+    }
+
+    .scene-strip-frame {
+      position: relative;
+      height: 86px;
+      border: 4px solid var(--mauve-frame);
+      outline: 2px solid var(--ink-dark);
+      box-shadow:
+        inset 0 0 0 2px var(--mauve-dark),
+        0 2px 7px rgba(43, 28, 16, 0.24);
+      border-radius: 2px;
+      overflow: hidden;
+      background: #fdf6d6;
+    }
+
+    .scene-strip-frame svg {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+
+    .scene-caption-pill {
+      position: absolute;
+      left: 8px;
+      bottom: 4px;
+      font-size: 10.5px;
+      font-weight: 700;
+      padding: 1px 7px;
+      border-radius: 10px;
+      background: rgba(252, 245, 203, 0.88);
+      border: 1px solid var(--border-wood);
+      color: var(--ink-dark);
+      pointer-events: none;
+    }
+
+    .ink-btn {
+      font-family: inherit;
+      font-size: 12px;
+      font-weight: 700;
+      color: var(--ink-dark);
+      background: linear-gradient(180deg, #fff9dd 0%, #efcf7a 100%);
+      border: 1.5px solid var(--border-wood);
+      border-radius: 4px;
+      padding: 4px 9px;
+      cursor: pointer;
+      box-shadow: 1px 2px 0 rgba(43, 28, 16, 0.22);
+      transition: transform 0.08s ease, background 0.15s ease;
+    }
+
+    .ink-btn:hover:not(:disabled) {
+      background: linear-gradient(180deg, #fffdf0 0%, #f6db8d 100%);
+      transform: translateY(-1px);
+    }
+
+    .ink-btn:active:not(:disabled) {
+      transform: translateY(1px);
+      box-shadow: none;
+    }
+
+    .ink-btn:disabled {
+      opacity: 0.48;
+      cursor: not-allowed;
+    }
+
+    .ink-btn.primary {
+      background: linear-gradient(180deg, #f3bd4f 0%, #cf8422 100%);
+      color: #241305;
+      border-color: #6d3d0c;
+    }
+
+    .ink-btn.danger {
+      background: linear-gradient(180deg, #d8624b 0%, #a12926 100%);
+      color: #fff7ea;
+      border-color: #5b1414;
+    }
+
+    .ink-btn.green {
+      background: linear-gradient(180deg, #86b355 0%, #4c8233 100%);
+      color: #fffbe8;
+      border-color: #264818;
+    }
+
+    .ink-btn.active-toggle {
+      background: var(--ink-dark);
+      color: var(--gold-bright);
+    }
+
+    .map-canvas-wrap {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      overflow: hidden;
+      cursor: grab;
+    }
+
+    .realm-banner {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding: 5px 11px;
+      background: linear-gradient(90deg, rgba(240, 212, 130, 0.78), rgba(252, 245, 203, 0.92), rgba(240, 212, 130, 0.78));
+      border-bottom: 1.5px solid #a27332;
+      font-size: 12px;
+      z-index: 4;
+    }
+
+    .realm-pills {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      align-items: center;
+    }
+
+    .realm-pill {
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 2px 8px;
+      border: 1px solid var(--border-wood);
+      border-radius: 12px;
+      background: #fdf6d4;
+      color: var(--ink-dark);
+      cursor: pointer;
+    }
+
+    .realm-pill.active {
+      background: var(--ink-dark);
+      color: var(--gold-bright);
+    }
+
+    .frontier-portal {
+      cursor: pointer;
+      transition: opacity 0.18s ease, filter 0.18s ease;
+    }
+
+    .frontier-portal:hover .portal-zone {
+      fill-opacity: 0.62;
+      filter: brightness(1.06);
+    }
+
+    .frontier-portal:hover .portal-plaque {
+      stroke-width: 2.2;
+    }
+
+    .map-canvas-wrap:active {
+      cursor: grabbing;
+    }
+
+    svg#itinerary-map {
+      width: 100%;
+      height: 100%;
+      display: block;
+      user-select: none;
+    }
+
+    .map-legend {
+      position: absolute;
+      left: 10px;
+      top: 10px;
+      background: rgba(252, 245, 203, 0.92);
+      border: 1.5px solid var(--border-wood);
+      border-radius: 4px;
+      padding: 6px 9px;
+      font-size: 11px;
+      line-height: 1.35;
+      pointer-events: none;
+      box-shadow: 2px 3px 8px rgba(43, 28, 16, 0.16);
+    }
+
+    .map-inspector {
+      position: absolute;
+      right: 10px;
+      top: 10px;
+      width: 272px;
+      max-height: calc(100% - 76px);
+      overflow-y: auto;
+      background: rgba(252, 245, 208, 0.96);
+      border: 2px solid var(--border-wood);
+      border-radius: 5px;
+      padding: 10px;
+      box-shadow: 3px 4px 12px rgba(43, 28, 16, 0.28);
+      z-index: 8;
+      font-size: 12px;
+    }
+
+    .map-inspector.hidden {
+      display: none;
+    }
+
+    /* Travel strip pinned at bottom of map panel */
+    .travel-bar {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 9px 14px;
+      background: linear-gradient(90deg, #1d1e48 0%, #372d6e 50%, #1d1e48 100%);
+      color: #fcf5cb;
+      border-top: 2.5px solid var(--gold-bright);
+      z-index: 9;
+    }
+
+    .travel-bar.hidden {
+      display: none;
+    }
+
+    .travel-progress-track {
+      flex: 1;
+      height: 12px;
+      background: rgba(18, 16, 40, 0.8);
+      border: 1.5px solid var(--gold-bright);
+      border-radius: 8px;
+      overflow: hidden;
+    }
+
+    .travel-progress-fill {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #c95d27 0%, #f4c14e 100%);
+      transition: width 0.35s ease;
+    }
+
+    /* Right 40% Ledger & Counting-House Scroll */
+    .ledger-panel {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      min-height: 0;
+      background: linear-gradient(180deg, #fdf6d4 0%, #f5e59d 100%);
+      border: 2px solid var(--border-wood);
+      border-radius: 8px;
+      box-shadow: inset 0 0 22px rgba(142, 86, 18, 0.14);
+      overflow: hidden;
+    }
+
+    .status-banner {
+      padding: 9px 12px;
+      background: linear-gradient(180deg, #f3dc8c 0%, #e7c469 100%);
+      border-bottom: 2px solid var(--border-wood);
+    }
+
+    .status-top-row {
+      display: flex;
+      justify-content: space-between;
+      align-items: baseline;
+      gap: 6px;
+      flex-wrap: wrap;
+    }
+
+    .city-heading {
+      font-size: 16px;
+      font-weight: 700;
+      color: var(--ink-dark);
+    }
+
+    .tier-badge {
+      display: inline-block;
+      font-size: 10px;
+      font-weight: 700;
+      text-transform: uppercase;
+      padding: 2px 6px;
+      border-radius: 3px;
+      background: var(--ink-dark);
+      color: var(--gold-bright);
+      letter-spacing: 0.05em;
+    }
+
+    .metrics-grid {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 6px;
+      margin-top: 6px;
+      font-size: 11px;
+    }
+
+    .metric-pill {
+      background: rgba(254, 249, 224, 0.9);
+      border: 1px solid #a27332;
+      border-radius: 4px;
+      padding: 4px 6px;
+    }
+
+    .metric-pill strong {
+      display: block;
+      font-size: 12.5px;
+      color: var(--ink-dark);
+    }
+
+    .draft-strip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      margin-top: 6px;
+      padding: 4px 8px;
+      background: rgba(255, 251, 232, 0.8);
+      border: 1px dashed var(--border-wood);
+      border-radius: 4px;
+      font-size: 11px;
+    }
+
+    .work-queue-strip {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      background: #f0d788;
+      border-bottom: 1.5px solid var(--border-wood);
+      font-size: 11px;
+    }
+
+    .work-queue-strip.hidden {
+      display: none;
+    }
+
+    .order-chip {
+      background: #fff9e1;
+      border: 1.5px solid var(--burnt-orange);
+      color: #63280d;
+      border-radius: 12px;
+      padding: 2px 8px;
+      font-weight: 700;
+    }
+
+    /* Collapsible drawers (Party Ledger & Journey Marginalia) */
+    details.ledger-drawer {
+      border-bottom: 1.5px solid #c39a4b;
+      background: rgba(252, 245, 206, 0.72);
+    }
+
+    details.ledger-drawer > summary {
+      cursor: pointer;
+      padding: 6px 12px;
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 0.03em;
+      list-style: none;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      background: rgba(235, 203, 120, 0.52);
+    }
+
+    details.ledger-drawer > summary::-webkit-details-marker {
+      display: none;
+    }
+
+    .party-cards {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+      gap: 6px;
+      padding: 8px 10px;
+      max-height: 155px;
+      overflow-y: auto;
+    }
+
+    .merc-card {
+      display: flex;
+      gap: 7px;
+      align-items: center;
+      background: var(--parchment-light);
+      border: 1px solid #9d7031;
+      border-radius: 4px;
+      padding: 5px;
+      font-size: 11px;
+    }
+
+    /* Venue tabs */
+    .venue-tabs {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px;
+      padding: 7px 10px;
+      background: #ecd07e;
+      border-bottom: 2px solid var(--border-wood);
+    }
+
+    .venue-tab {
+      font-family: inherit;
+      font-size: 11.5px;
+      font-weight: 700;
+      padding: 4px 8px;
+      border: 1.5px solid var(--border-wood);
+      border-radius: 4px;
+      background: #fbf2ca;
+      color: var(--ink-dark);
+      cursor: pointer;
+    }
+
+    .venue-tab.active {
+      background: var(--ink-dark);
+      color: var(--gold-bright);
+    }
+
+    .venue-tab.fever-glow {
+      background: linear-gradient(180deg, #f7d45b 0%, #d48928 100%);
+      color: #291504;
+      border-color: #7c4208;
+      box-shadow: 0 0 8px rgba(244, 193, 78, 0.8);
+    }
+
+    .venue-tab.fever-glow.active {
+      background: #7c350a;
+      color: #ffe99d;
+    }
+
+    .venue-scroll {
+      position: relative;
+      flex: 1;
+      min-height: 0;
+      overflow-y: auto;
+      padding: 10px 12px;
+      font-size: 12.5px;
+    }
+
+    .travel-lock-overlay {
+      position: absolute;
+      inset: 0;
+      background: rgba(29, 30, 72, 0.88);
+      color: #fcf5cb;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      text-align: center;
+      padding: 20px;
+      z-index: 6;
+    }
+
+    .travel-lock-overlay.hidden {
+      display: none;
+    }
+
+    .parchment-card {
+      background: rgba(254, 250, 228, 0.92);
+      border: 1.5px solid #a17432;
+      border-radius: 5px;
+      padding: 9px 11px;
+      margin-bottom: 9px;
+      box-shadow: 1px 2px 5px rgba(43, 28, 16, 0.08);
+    }
+
+    /* Dark-Emerald Leaf & Berry Illuminated Card Style (ref: 200000 pouch frame) */
+    .illuminated-card {
+      background: linear-gradient(180deg, #fffbe2 0%, #f8e89e 100%);
+      border: 5px solid var(--emerald-dark);
+      outline: 2px solid #82b44f;
+      box-shadow:
+        inset 0 0 0 2px #4c9135,
+        0 4px 12px rgba(29, 60, 28, 0.25);
+      border-radius: 5px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+    }
+
+    .parchment-card h4 {
+      margin: 0 0 6px 0;
+      font-size: 13.5px;
+      color: var(--ink-dark);
+      border-bottom: 1px dashed #bfa16c;
+      padding-bottom: 3px;
+    }
+
+    .market-row {
+      display: grid;
+      grid-template-columns: 1.15fr 0.7fr 0.65fr 1.55fr;
+      gap: 6px;
+      align-items: center;
+      padding: 6px 4px;
+      border-bottom: 1px dashed #d7bb74;
+      font-size: 12px;
+    }
+
+    .slider-row {
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      flex-wrap: wrap;
+    }
+
+    input[type="range"] {
+      accent-color: var(--burnt-orange);
+      cursor: pointer;
+      height: 5px;
+    }
+
+    input[type="number"], select {
+      font-family: inherit;
+      font-size: 12px;
+      padding: 3px 5px;
+      border: 1px solid var(--border-wood);
+      border-radius: 3px;
+      background: #fffcee;
+      color: var(--ink-dark);
+    }
+
+    .speculators-banner {
+      display: flex;
+      gap: 10px;
+      align-items: center;
+    }
+
+    .fever-gauge-track {
+      height: 14px;
+      width: 100%;
+      background: #3d2814;
+      border: 1.5px solid #8a5612;
+      border-radius: 8px;
+      overflow: hidden;
+      margin-top: 4px;
+    }
+
+    .fever-gauge-fill {
+      height: 100%;
+      background: linear-gradient(90deg, #5c7a3e 0%, #f4c14e 55%, #b83324 100%);
+      transition: width 0.3s ease;
+    }
+
+    .journey-list {
+      max-height: 125px;
+      overflow-y: auto;
+      padding: 6px 12px;
+      font-size: 11.5px;
+      line-height: 1.4;
+    }
+
+    .journey-entry {
+      padding: 3px 0;
+      border-bottom: 1px dotted #c9ae78;
+    }
+
+    /* Modals */
+    .modal-backdrop {
+      position: fixed;
+      inset: 0;
+      background: rgba(24, 18, 12, 0.72);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      z-index: 60;
+      padding: 20px;
+    }
+
+    .modal-backdrop.hidden {
+      display: none;
+    }
+
+    .modal-scroll {
+      width: min(680px, 95vw);
+      max-height: 88vh;
+      overflow-y: auto;
+      background: linear-gradient(170deg, #fef8da 0%, #f3df93 100%);
+      border: 5px solid var(--emerald-dark);
+      outline: 3px solid var(--gold-bright);
+      box-shadow:
+        inset 0 0 0 2px #4c9135,
+        0 18px 46px rgba(0, 0, 0, 0.55);
+      border-radius: 8px;
+      padding: 18px 22px;
+    }
+
+    .modal-title {
+      margin: 0 0 8px 0;
+      font-size: 19px;
+      border-bottom: 2px solid var(--border-wood);
+      padding-bottom: 6px;
+      color: var(--ink-dark);
+    }
+
+    .modal-choice-card {
+      background: rgba(255, 251, 234, 0.9);
+      border: 1.5px solid #96703c;
+      border-radius: 4px;
+      padding: 9px 11px;
+      margin-bottom: 8px;
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      gap: 10px;
+    }
+
+    table.ink-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 11.5px;
+      margin: 8px 0;
+    }
+
+    table.ink-table th, table.ink-table td {
+      border-bottom: 1px solid #c3a46c;
+      padding: 4px 6px;
+      text-align: left;
+    }
+
+    table.ink-table th {
+      background: rgba(227, 193, 108, 0.48);
+    }
+
+    .badge-good { color: #2f5e1e; font-weight: 700; }
+    .badge-warn { color: #9c5308; font-weight: 700; }
+    .badge-bad  { color: #a12926; font-weight: 700; }
+    .muted { color: var(--ink-muted); font-size: 11px; }
+
+    /* Toast notifications */
+    .toast-stack {
+      position: fixed;
+      bottom: 28px;
+      left: 30px;
+      z-index: 75;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      max-width: 420px;
+      pointer-events: none;
+    }
+
+    .toast-item {
+      background: rgba(43, 28, 16, 0.94);
+      color: #fcf5cb;
+      border: 1.5px solid var(--gold-bright);
+      border-radius: 4px;
+      padding: 7px 11px;
+      font-size: 12px;
+      box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+    }
+
+    .toast-item.error {
+      border-color: #e06a56;
+      background: rgba(74, 22, 18, 0.95);
+    }
+
+    .toast-item.success {
+      border-color: #9ec46a;
+    }
+
+    @media (max-width: 1020px) {
+      body, html { overflow: auto; }
+      .storybook-frame { height: auto; min-height: 100vh; }
+      .chronicle-shell { grid-template-columns: 1fr; height: auto; overflow: visible; }
+      .map-panel { min-height: 460px; }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Offline Self-Contained Inline SVG Asset Library & Fabric Tapestry Patterns -->
+  <svg id="art-defs" aria-hidden="true">
+    <defs>
+      <!-- Hand-Inked Quill Turbulence Filter (#hand-drawn) -->
+      <filter id="hand-drawn" x="-8%" y="-8%" width="116%" height="116%">
+        <feTurbulence type="fractalNoise" baseFrequency="0.030" numOctaves="3" seed="7" result="noise" />
+        <feDisplacementMap in="SourceGraphic" in2="noise" scale="1.7" xChannelSelector="R" yChannelSelector="G" />
+      </filter>
+
+      <filter id="hand-drawn-bold" x="-10%" y="-10%" width="120%" height="120%">
+        <feTurbulence type="fractalNoise" baseFrequency="0.025" numOctaves="2" seed="14" result="noise" />
+        <feDisplacementMap in="SourceGraphic" in2="noise" scale="2.8" xChannelSelector="R" yChannelSelector="G" />
+      </filter>
+
+      <!-- Sunlit Butter-Cream Clouded Parchment Wash (ref: 195617, 200134) -->
+      <radialGradient id="parchment-cloud-1" cx="25%" cy="28%" r="55%">
+        <stop offset="0%" stop-color="#fef8d2" />
+        <stop offset="60%" stop-color="#f7ea9f" />
+        <stop offset="100%" stop-color="#ebd57b" />
+      </radialGradient>
+
+      <pattern id="parchment-grain" width="140" height="140" patternUnits="userSpaceOnUse">
+        <rect width="140" height="140" fill="#f8eba7" />
+        <ellipse cx="42" cy="40" rx="48" ry="34" fill="#fdf6cc" opacity="0.65" />
+        <ellipse cx="108" cy="96" rx="44" ry="32" fill="#ebd276" opacity="0.45" />
+        <path d="M0 30 Q70 25 140 30 M0 105 Q70 110 140 105" stroke="#e2c76a" stroke-width="0.7" fill="none" opacity="0.4" />
+      </pattern>
+
+      <!-- Japanese Hand-Screened Fabric & Starburst Patterns (ref: 195706, 195727, 195943) -->
+      <pattern id="pattern-gold-starburst" width="28" height="28" patternUnits="userSpaceOnUse">
+        <rect width="28" height="28" fill="#b49c3a" />
+        <path d="M14 2 L16 11 L25 9 L17 14 L25 19 L16 17 L14 26 L12 17 L3 19 L11 14 L3 9 L12 11 Z" fill="#dfc45c" opacity="0.7" />
+        <circle cx="14" cy="14" r="2.2" fill="#8f7520" opacity="0.6" />
+      </pattern>
+
+      <pattern id="pattern-olive-lattice" width="14" height="14" patternUnits="userSpaceOnUse">
+        <rect width="14" height="14" fill="#6f9c3e" />
+        <path d="M0 0 L14 14 M14 0 L0 14" stroke="#2c4e18" stroke-width="1.3" opacity="0.55" />
+        <circle cx="7" cy="7" r="1.3" fill="#9bc95a" opacity="0.65" />
+      </pattern>
+
+      <pattern id="pattern-violet-stars" width="26" height="26" patternUnits="userSpaceOnUse">
+        <rect width="26" height="26" fill="#7c4798" />
+        <path d="M13 2 L15 10 L23 8 L16 13 L23 18 L15 16 L13 24 L11 16 L3 18 L10 13 L3 8 L11 10 Z" fill="#a874c6" opacity="0.75" />
+      </pattern>
+
+      <pattern id="pattern-teal-stipple" width="20" height="20" patternUnits="userSpaceOnUse">
+        <rect width="20" height="20" fill="#2c8f88" />
+        <circle cx="5" cy="5" r="2" fill="#6cc2b8" opacity="0.55" />
+        <circle cx="15" cy="14" r="2.2" fill="#1b605c" opacity="0.45" />
+        <circle cx="15" cy="4" r="1.4" fill="#8ce0d6" opacity="0.5" />
+      </pattern>
+
+      <pattern id="fabric-weave" width="12" height="12" patternUnits="userSpaceOnUse">
+        <path d="M0 6 H12 M6 0 V12" stroke="#8c6829" stroke-width="0.4" opacity="0.14" />
+      </pattern>
+
+      <pattern id="hatch-fog" width="14" height="14" patternUnits="userSpaceOnUse" patternTransform="rotate(35)">
+        <line x1="0" y1="0" x2="0" y2="14" stroke="#614222" stroke-width="1.3" opacity="0.28" />
+        <line x1="7" y1="0" x2="7" y2="14" stroke="#472d14" stroke-width="0.9" opacity="0.18" />
+      </pattern>
+
+      <!-- ============ LANDMARK SETTLEMENT STAMPS (ref: 200134) ============ -->
+
+      <!-- Metropolis: Dense whitewashed towers, olive-gold roofs & domed cathedral (200134 top-right) -->
+      <symbol id="stamp-metropolis" viewBox="-34 -32 68 62">
+        <ellipse cx="0" cy="21" rx="29" ry="5.5" fill="#d9be63" opacity="0.5" />
+        <!-- Outer white towers -->
+        <rect x="-27" y="-12" width="7" height="31" fill="#f7f4e8" stroke="#2b1c10" stroke-width="1.3" />
+        <rect x="-15" y="-18" width="6" height="35" fill="#ede9da" stroke="#2b1c10" stroke-width="1.3" />
+        <rect x="19" y="-15" width="7" height="33" fill="#f7f4e8" stroke="#2b1c10" stroke-width="1.3" />
+        <rect x="8" y="-20" width="6" height="37" fill="#ede9da" stroke="#2b1c10" stroke-width="1.3" />
+        <!-- Central rose-stone cathedral dome -->
+        <rect x="-9" y="-12" width="18" height="26" fill="#c99e95" stroke="#2b1c10" stroke-width="1.4" />
+        <path d="M-8 -12 A8 8 0 0 1 8 -12 Z" fill="#b47972" stroke="#2b1c10" stroke-width="1.3" />
+        <line x1="0" y1="-24" x2="0" y2="-20" stroke="#2b1c10" stroke-width="1.4" />
+        <!-- Inner cluster of plaster houses with olive-gold roofs -->
+        <rect x="-21" y="2" width="11" height="14" fill="#fbf9f0" stroke="#2b1c10" stroke-width="1.2" />
+        <polygon points="-22,2 -15.5,-4 -9,2" fill="#8f8b37" stroke="#2b1c10" stroke-width="1.2" />
+        <rect x="-6" y="4" width="12" height="13" fill="#fffdf4" stroke="#2b1c10" stroke-width="1.2" />
+        <polygon points="-7,4 0,-2 7,4" fill="#9a913b" stroke="#2b1c10" stroke-width="1.2" />
+        <rect x="9" y="2" width="12" height="14" fill="#f7f4e8" stroke="#2b1c10" stroke-width="1.2" />
+        <polygon points="8,2 15,-4 22,2" fill="#888135" stroke="#2b1c10" stroke-width="1.2" />
+        <!-- Crenellated curtain wall -->
+        <path d="M-28 19 V12 H-24 V14 H-18 V12 H-12 V14 H-6 V12 H0 V14 H6 V12 H12 V14 H18 V12 H24 V14 H28 V19 Z" fill="#ebe5d3" stroke="#2b1c10" stroke-width="1.4" />
+        <path d="M-4 19 V14 A4 4 0 0 1 4 14 V19 Z" fill="#5e3b1b" />
+      </symbol>
+
+      <!-- Town: Walled ochre town, twin spires, bastion walls & winding sky-blue moat (200134 bottom-right) -->
+      <symbol id="stamp-town" viewBox="-30 -28 60 54">
+        <ellipse cx="0" cy="18" rx="26" ry="5" fill="#d9be63" opacity="0.5" />
+        <!-- Winding blue moat/river channel -->
+        <path d="M-26 11 Q-10 18 4 14 T27 12" fill="none" stroke="#9ecae1" stroke-width="4.5" stroke-linecap="round" />
+        <path d="M-26 11 Q-10 18 4 14 T27 12" fill="none" stroke="#2b1c10" stroke-width="0.9" opacity="0.5" />
+        <!-- Town houses & twin church spires -->
+        <rect x="-18" y="-2" width="12" height="14" fill="#e5c879" stroke="#2b1c10" stroke-width="1.2" />
+        <polygon points="-19,-2 -12,-9 -5,-2" fill="#b46331" stroke="#2b1c10" stroke-width="1.2" />
+        <rect x="-4" y="-10" width="7" height="22" fill="#eed68a" stroke="#2b1c10" stroke-width="1.2" />
+        <polygon points="-5,-10 -0.5,-22 4,-10" fill="#a12926" stroke="#2b1c10" stroke-width="1.2" />
+        <rect x="6" y="-8" width="7" height="20" fill="#e5c879" stroke="#2b1c10" stroke-width="1.2" />
+        <polygon points="5,-8 9.5,-19 14,-8" fill="#c05b2b" stroke="#2b1c10" stroke-width="1.2" />
+        <rect x="13" y="0" width="10" height="12" fill="#edd383" stroke="#2b1c10" stroke-width="1.2" />
+        <polygon points="12,0 18,-6 24,0" fill="#8b6928" stroke="#2b1c10" stroke-width="1.2" />
+        <!-- Crenellated ochre town walls -->
+        <path d="M-24 16 V7 H-17 V9 H-11 V7 H-5 V9 H1 V7 H7 V9 H13 V7 H20 V9 H24 V16 Z" fill="#d9b763" stroke="#2b1c10" stroke-width="1.4" />
+        <rect x="-3" y="10" width="6" height="6" fill="#4f3318" />
+      </symbol>
+
+      <!-- Village: Cottages, church spire, round white plaster granary dome & pines (200134 top-left) -->
+      <symbol id="stamp-village" viewBox="-28 -26 56 48">
+        <!-- Flanking pine trees -->
+        <polygon points="-22,12 -18,-3 -14,12" fill="#6f9442" stroke="#2b1c10" stroke-width="1.2" />
+        <polygon points="15,12 19,-4 23,12" fill="#5e8235" stroke="#2b1c10" stroke-width="1.2" />
+        <!-- Tall belfry church -->
+        <rect x="-4" y="-12" width="8" height="23" fill="#ecd27b" stroke="#2b1c10" stroke-width="1.3" />
+        <polygon points="-5,-12 0,-21 5,-12" fill="#c78a32" stroke="#2b1c10" stroke-width="1.3" />
+        <!-- Left gabled house -->
+        <rect x="-15" y="1" width="11" height="10" fill="#f2dfa2" stroke="#2b1c10" stroke-width="1.2" />
+        <polygon points="-16,1 -9.5,-6 -3,1" fill="#a8632d" stroke="#2b1c10" stroke-width="1.2" />
+        <!-- Right round white plaster granary dome -->
+        <path d="M3 12 V2 A7.5 7.5 0 0 1 18 2 V12 Z" fill="#f4f2eb" stroke="#2b1c10" stroke-width="1.3" />
+        <path d="M-24 12 H24" stroke="#2b1c10" stroke-width="1.5" stroke-linecap="round" />
+      </symbol>
+
+      <!-- Outpost: Golden hay-rick hut, campfire & stacked pines (200134 mid-right) -->
+      <symbol id="stamp-outpost" viewBox="-26 -24 52 44">
+        <polygon points="-20,10 -15,-7 -10,10" fill="#5c8234" stroke="#2b1c10" stroke-width="1.2" />
+        <!-- Thatched conical outpost hut / straw rick -->
+        <path d="M-8 10 C-9 0, -5 -8, 1 -10 C7 -8, 11 0, 10 10 Z" fill="#e4b84b" stroke="#2b1c10" stroke-width="1.4" />
+        <path d="M-5 -2 H7" stroke="#8e5612" stroke-width="1.4" />
+        <!-- Campfire -->
+        <path d="M14 3 C17 6, 17 9, 14 10 C11 9, 11 6, 14 3 Z" fill="#c95d27" stroke="#2b1c10" stroke-width="1.1" />
+        <path d="M-22 10 H20" stroke="#2b1c10" stroke-width="1.5" stroke-linecap="round" />
+      </symbol>
+
+      <!-- Abandoned Ruin: Broken stone arches & overgrown olive weeds -->
+      <symbol id="stamp-ruin" viewBox="-24 -24 48 44">
+        <path d="M-16 11 V-4 L-9 -1 V-10 L-2 -3 V11 M5 11 V-6 L13 -2 V11" fill="#c7bc9e" stroke="#2b1c10" stroke-width="1.4" />
+        <path d="M-18 11 H18" stroke="#5c7a3e" stroke-width="2" />
+        <path d="M-7 11 Q-3 3 2 11" stroke="#4c9135" stroke-width="1.4" fill="none" />
+      </symbol>
+
+      <!-- Border Gate: Twin-towered fortified stone portcullis (ref: 195727 castle) -->
+      <symbol id="stamp-border-gate" viewBox="-26 -26 52 48">
+        <rect x="-18" y="-12" width="10" height="24" fill="#dfbd64" stroke="#2b1c10" stroke-width="1.5" />
+        <rect x="8" y="-12" width="10" height="24" fill="#dfbd64" stroke="#2b1c10" stroke-width="1.5" />
+        <rect x="-8" y="-5" width="16" height="17" fill="#cfa74a" stroke="#2b1c10" stroke-width="1.4" />
+        <path d="M-19 -12 V-16 H-15 V-12 H-11 V-16 H-8 M8 -16 V-12 H12 V-16 H16 V-12 H19" stroke="#2b1c10" stroke-width="1.5" fill="none" />
+        <path d="M-5 12 V2 A5 5 0 0 1 5 2 V12 Z" fill="#462815" stroke="#2b1c10" stroke-width="1.3" />
+        <path d="M-4 4 H4 M-4 8 H4 M0 0 V12" stroke="#c8b08a" stroke-width="1.2" />
+      </symbol>
+
+      <!-- ============ SPICE & WOLF HORSE + SLAT-BED MERCHANT CART (#icon-caravan, ref: 200134 bottom-left) ============ -->
+      <symbol id="icon-caravan" viewBox="-40 -26 80 46">
+        <ellipse cx="0" cy="11" rx="33" ry="4.5" fill="#c49d44" opacity="0.35" />
+        <!-- Open Wooden Slat-Bed Cart with Plump White Cargo Sacks & Driver -->
+        <path d="M-32 1 C-32 -8, -10 -8, -10 1 Z" fill="#f7f4e8" stroke="#2b1c10" stroke-width="1.3" />
+        <path d="M-24 -6 C-22 -1, -22 1, -22 1 M-16 -6 C-16 -1, -16 1, -16 1" stroke="#c7bfa8" stroke-width="1.1" fill="none" />
+        <!-- Silver-haired driver in dark coat holding reins -->
+        <circle cx="-6" cy="-7" r="3" fill="#f5d8b8" stroke="#2b1c10" stroke-width="1.2" />
+        <path d="M-8 -8 C-9 -12, -3 -12, -3 -8" fill="#eceae4" stroke="#2b1c10" stroke-width="1.1" />
+        <rect x="-9" y="-4" width="6" height="7" rx="1" fill="#2e2925" stroke="#2b1c10" stroke-width="1.1" />
+        <!-- Wooden slat-bed body -->
+        <rect x="-34" y="1" width="29" height="7" rx="1" fill="#9c6835" stroke="#2b1c10" stroke-width="1.4" />
+        <path d="M-34 4 H-5 M-27 1 V8 M-19 1 V8 M-11 1 V8" stroke="#4f2e12" stroke-width="1.1" />
+        <!-- Spoked wooden wheels -->
+        <circle cx="-28" cy="10" r="5" fill="#d3a154" stroke="#2b1c10" stroke-width="1.5" />
+        <circle cx="-11" cy="10" r="5" fill="#d3a154" stroke="#2b1c10" stroke-width="1.5" />
+        <path d="M-28 5 V15 M-33 10 H-23 M-11 5 V15 M-16 10 H-6" stroke="#2b1c10" stroke-width="1" />
+        <!-- Shafts & Reins -->
+        <line x1="-5" y1="5" x2="14" y2="2" stroke="#5b3b1e" stroke-width="1.5" />
+        <line x1="-3" y1="-2" x2="21" y2="-4" stroke="#2b1c10" stroke-width="0.9" />
+        <!-- Dark Chestnut/Black Draft Horse -->
+        <ellipse cx="16" cy="1" rx="8.5" ry="4.8" fill="#3a271c" stroke="#1c110b" stroke-width="1.3" />
+        <path d="M21 -1 L25 -9 L30 -5 L26 1 Z" fill="#3a271c" stroke="#1c110b" stroke-width="1.3" />
+        <path d="M10 4 L8 13 M13 4 L14 13 M20 4 L21 13 M23 3 L26 11" stroke="#1c110b" stroke-width="1.5" stroke-linecap="round" />
+        <path d="M8 -1 Q5 4 6 8" stroke="#1c110b" stroke-width="1.8" fill="none" />
+      </symbol>
+
+      <!-- Bridges, Ferryboat, Leads & Terrain Landmarks (ref: 200134) -->
+      <symbol id="icon-bridge" viewBox="-16 -12 32 24">
+        <rect x="-12" y="-6" width="24" height="12" rx="2" fill="#f3dc92" stroke="#2b1c10" stroke-width="1.4" />
+        <path d="M-9 -3 H9 M-9 3 H9 M-5 -6 V6 M5 -6 V6" stroke="#5e3b1b" stroke-width="1.7" />
+      </symbol>
+
+      <symbol id="icon-bridge-broken" viewBox="-16 -12 32 24">
+        <rect x="-12" y="-6" width="24" height="12" rx="2" fill="#f7d3c6" stroke="#a12926" stroke-width="1.4" />
+        <path d="M-9 -2 L-2 2 M3 -2 L9 2 M-7 -5 L7 5 M7 -5 L-7 5" stroke="#a12926" stroke-width="1.8" />
+      </symbol>
+
+      <symbol id="icon-ferry" viewBox="-18 -12 36 24">
+        <path d="M-13 2 L-9 7 H9 L13 2 Z" fill="#9d6c37" stroke="#2b1c10" stroke-width="1.4" />
+        <line x1="-2" y1="2" x2="-2" y2="-8" stroke="#2b1c10" stroke-width="1.4" />
+        <line x1="6" y1="4" x2="11" y2="-7" stroke="#5e3b1b" stroke-width="1.2" />
+        <path d="M-15 9 Q-7 6 0 9 Q7 12 15 9" stroke="#568eb8" stroke-width="1.6" fill="none" />
+      </symbol>
+
+      <symbol id="icon-lead" viewBox="-14 -14 28 28">
+        <circle r="11" fill="#fcf1bd" stroke="#8e5612" stroke-width="1.5" stroke-dasharray="3 2" />
+        <text x="0" y="4" text-anchor="middle" font-size="13" font-weight="700" fill="#8e5612">?</text>
+      </symbol>
+
+      <!-- Conical Stippled Olive-Gold Mountain Hills (ref: 200134 top-left) -->
+      <symbol id="icon-terrain-crag" viewBox="-22 -16 44 30">
+        <polygon points="-18,11 -6,-10 5,11" fill="#9ea33c" stroke="#2b1c10" stroke-width="1.3" />
+        <polygon points="-2,11 9,-12 20,11" fill="#7c8733" stroke="#2b1c10" stroke-width="1.3" />
+        <polygon points="6,-6 9,-12 12,-6" fill="#f7f4e8" />
+      </symbol>
+
+      <symbol id="icon-terrain-marsh" viewBox="-18 -14 36 26">
+        <ellipse cx="0" cy="4" rx="14" ry="6" fill="#a8d3e6" stroke="#2b1c10" stroke-width="1.1" />
+        <path d="M-8 3 V-4 M-4 5 V-6 M4 4 V-5" stroke="#4f7a38" stroke-width="1.3" />
+      </symbol>
+
+      <!-- Stacked Crisp Triangular Pine Trees (ref: 200134) -->
+      <symbol id="icon-terrain-forest" viewBox="-18 -16 36 30">
+        <polygon points="-11,9 -6,-9 -1,9" fill="#6f9740" stroke="#2b1c10" stroke-width="1.2" />
+        <polygon points="-1,9 5,-12 11,9" fill="#598233" stroke="#2b1c10" stroke-width="1.2" />
+        <line x1="-6" y1="9" x2="-6" y2="12" stroke="#4a2e16" stroke-width="2" />
+        <line x1="5" y1="9" x2="5" y2="12" stroke="#4a2e16" stroke-width="2" />
+      </symbol>
+
+      <symbol id="icon-terrain-plains" viewBox="-16 -12 32 24">
+        <path d="M-12 6 Q-4 1 4 6 M-3 6 Q5 2 13 6" stroke="#7d9645" stroke-width="1.6" fill="none" />
+      </symbol>
+
+      <!-- Expressive Anime-Storybook Retainer Portraits (ref: 195617) -->
+      <symbol id="portrait-merc-0" viewBox="0 0 44 44">
+        <rect width="44" height="44" rx="5" fill="#f6e6a7" stroke="#5e3b1b" stroke-width="1.6" />
+        <path d="M7 42 C9 28, 35 28, 37 42 Z" fill="#597542" stroke="#2b1c10" stroke-width="1.4" />
+        <circle cx="22" cy="18" r="8.8" fill="#fae1c2" stroke="#2b1c10" stroke-width="1.4" />
+        <path d="M12 18 C12 7, 32 7, 32 18 C28 13, 16 13, 12 18 Z" fill="#513522" stroke="#2b1c10" stroke-width="1.3" />
+        <circle cx="19" cy="19" r="1.2" fill="#2b1c10" />
+        <circle cx="25" cy="19" r="1.2" fill="#2b1c10" />
+      </symbol>
+
+      <symbol id="portrait-merc-1" viewBox="0 0 44 44">
+        <rect width="44" height="44" rx="5" fill="#e9dcb2" stroke="#5e3b1b" stroke-width="1.6" />
+        <path d="M6 42 C8 27, 36 27, 38 42 Z" fill="#89442a" stroke="#2b1c10" stroke-width="1.4" />
+        <path d="M10 21 C10 6, 34 6, 34 21 Z" fill="#465836" stroke="#2b1c10" stroke-width="1.3" />
+        <circle cx="22" cy="19" r="8" fill="#f7d9b6" stroke="#2b1c10" stroke-width="1.3" />
+        <circle cx="19" cy="19" r="1.2" fill="#2b1c10" />
+        <circle cx="25" cy="19" r="1.2" fill="#2b1c10" />
+      </symbol>
+
+      <symbol id="portrait-merc-2" viewBox="0 0 44 44">
+        <rect width="44" height="44" rx="5" fill="#f3e5b3" stroke="#5e3b1b" stroke-width="1.6" />
+        <path d="M6 42 C9 29, 35 29, 38 42 Z" fill="#5e5a56" stroke="#2b1c10" stroke-width="1.4" />
+        <circle cx="22" cy="18" r="8.5" fill="#f0d3b0" stroke="#2b1c10" stroke-width="1.4" />
+        <path d="M13 15 C14 7, 30 7, 31 15 Z" fill="#b4b0aa" stroke="#2b1c10" stroke-width="1.3" />
+        <circle cx="19" cy="19" r="1.2" fill="#2b1c10" />
+        <circle cx="25" cy="19" r="1.2" fill="#2b1c10" />
+      </symbol>
+
+      <symbol id="portrait-merc-3" viewBox="0 0 44 44">
+        <rect width="44" height="44" rx="5" fill="#ebd9a2" stroke="#5e3b1b" stroke-width="1.6" />
+        <path d="M7 42 C10 28, 34 28, 37 42 Z" fill="#3a3d6d" stroke="#2b1c10" stroke-width="1.4" />
+        <circle cx="22" cy="18" r="8.5" fill="#fae2c5" stroke="#2b1c10" stroke-width="1.4" />
+        <path d="M13 18 C12 9, 32 8, 31 19 C28 12, 17 13, 13 18 Z" fill="#d9a148" stroke="#2b1c10" stroke-width="1.2" />
+        <circle cx="19" cy="19" r="1.2" fill="#2b1c10" />
+        <circle cx="25" cy="19" r="1.2" fill="#2b1c10" />
+      </symbol>
+
+      <!-- Red & Rust Woven Cloth Money Pouch (ref: 200000) & Speculators Icons -->
+      <symbol id="icon-money-bag" viewBox="0 0 32 32">
+        <path d="M12 10 Q9 4 4 6 M20 10 Q24 3 28 7" stroke="#241c1a" stroke-width="1.7" fill="none" />
+        <circle cx="4" cy="6" r="1.7" fill="#a12926" />
+        <circle cx="28" cy="7" r="1.7" fill="#a12926" />
+        <path d="M10 11 C6 15, 5 25, 16 27 C27 25, 26 15, 22 11 Z" fill="#cb512d" stroke="#2b1c10" stroke-width="1.4" />
+        <path d="M8 21 C10 26, 22 26, 24 21 Z" fill="#70341a" />
+        <path d="M11 10 Q16 12 21 10" stroke="#241c1a" stroke-width="2" fill="none" />
+      </symbol>
+
+      <symbol id="icon-pyrite-fever" viewBox="0 0 48 48">
+        <circle cx="24" cy="24" r="21" fill="#fff5c4" stroke="#8e5612" stroke-width="2" />
+        <polygon points="24,7 36,19 30,36 16,35 12,18" fill="#f4c14e" stroke="#4a2e10" stroke-width="1.6" />
+        <polygon points="24,7 30,22 16,35 12,18" fill="#ffe68a" opacity="0.75" />
+        <path d="M24 7 L30 22 L36 19 M16 35 L30 22" stroke="#8e5612" stroke-width="1.3" fill="none" />
+        <circle cx="35" cy="11" r="2" fill="#fffbe2" />
+      </symbol>
+
+      <symbol id="icon-coin-stack" viewBox="0 0 24 24">
+        <ellipse cx="12" cy="17" rx="8" ry="3.5" fill="#d9942a" stroke="#3b260b" stroke-width="1.2" />
+        <ellipse cx="12" cy="13" rx="8" ry="3.5" fill="#f4c14e" stroke="#3b260b" stroke-width="1.2" />
+        <ellipse cx="12" cy="9" rx="8" ry="3.5" fill="#ffe17d" stroke="#3b260b" stroke-width="1.2" />
+      </symbol>
+
+      <symbol id="icon-horse-mini" viewBox="0 0 24 24">
+        <ellipse cx="10" cy="13" rx="6" ry="4" fill="#462d1e" stroke="#1e120c" stroke-width="1.2" />
+        <path d="M14 11 L18 5 L21 7 L19 12 Z" fill="#462d1e" stroke="#1e120c" stroke-width="1.2" />
+        <path d="M6 16 L5 21 M9 16 L9 21 M13 16 L14 21 M15 16 L17 20" stroke="#1e120c" stroke-width="1.3" />
+      </symbol>
+
+      <symbol id="icon-wagon-mini" viewBox="0 0 24 24">
+        <path d="M5 13 C5 7, 17 7, 17 13 Z" fill="#f7f4e8" stroke="#2b1c10" stroke-width="1.2" />
+        <rect x="3" y="13" width="17" height="4" fill="#9c6835" stroke="#2b1c10" stroke-width="1.2" />
+        <circle cx="7" cy="18" r="2.8" fill="#d3a154" stroke="#2b1c10" stroke-width="1.2" />
+        <circle cx="16" cy="18" r="2.8" fill="#d3a154" stroke="#2b1c10" stroke-width="1.2" />
+      </symbol>
+    </defs>
+  </svg>
+
+  <!-- Braided Golden Wheat-Sheaf, Emerald Vine & Magenta Blossom Frame (ref: 200134, 200205) -->
+  <svg class="frame-scrollwork" viewBox="0 0 1600 900" preserveAspectRatio="none" aria-hidden="true">
+    <g filter="url(#hand-drawn)">
+      <!-- Braided Golden Wheat Rim -->
+      <rect x="10" y="10" width="1580" height="880" rx="26" fill="none" stroke="#36200b" stroke-width="11" />
+      <rect x="10" y="10" width="1580" height="880" rx="26" fill="none" stroke="#e59c2a" stroke-width="7.5" />
+      <rect x="10" y="10" width="1580" height="880" rx="26" fill="none" stroke="#f7cb56" stroke-width="2.5" stroke-dasharray="14 6" />
+
+      <!-- Emerald Vine Tendrils Along Rim -->
+      <path d="M40 13 Q200 4 360 14 T680 12 T1000 14 T1320 12 T1560 14" stroke="#3e8329" stroke-width="2.6" fill="none" />
+      <path d="M40 887 Q200 896 360 886 T680 888 T1000 886 T1320 888 T1560 886" stroke="#3e8329" stroke-width="2.6" fill="none" />
+      <path d="M13 50 Q4 240 14 450 T13 850" stroke="#3e8329" stroke-width="2.4" fill="none" />
+      <path d="M1587 50 Q1596 240 1586 450 T1587 850" stroke="#3e8329" stroke-width="2.4" fill="none" />
+
+      <!-- Braided Wheat Kernels & Emerald Leaves -->
+      <g fill="#f3b840" stroke="#3b220a" stroke-width="1.1">
+        <ellipse cx="140" cy="10" rx="11" ry="4.5" transform="rotate(-14 140 10)" />
+        <ellipse cx="164" cy="11" rx="11" ry="4.5" transform="rotate(14 164 11)" />
+        <ellipse cx="420" cy="10" rx="11" ry="4.5" transform="rotate(-14 420 10)" />
+        <ellipse cx="444" cy="11" rx="11" ry="4.5" transform="rotate(14 444 11)" />
+        <ellipse cx="760" cy="10" rx="11" ry="4.5" transform="rotate(-14 760 10)" />
+        <ellipse cx="784" cy="11" rx="11" ry="4.5" transform="rotate(14 784 11)" />
+        <ellipse cx="1120" cy="10" rx="11" ry="4.5" transform="rotate(-14 1120 10)" />
+        <ellipse cx="1144" cy="11" rx="11" ry="4.5" transform="rotate(14 1144 11)" />
+        <ellipse cx="1420" cy="10" rx="11" ry="4.5" transform="rotate(-14 1420 10)" />
+        <ellipse cx="1444" cy="11" rx="11" ry="4.5" transform="rotate(14 1444 11)" />
+
+        <ellipse cx="220" cy="890" rx="11" ry="4.5" transform="rotate(14 220 890)" />
+        <ellipse cx="244" cy="889" rx="11" ry="4.5" transform="rotate(-14 244 889)" />
+        <ellipse cx="560" cy="890" rx="11" ry="4.5" transform="rotate(14 560 890)" />
+        <ellipse cx="584" cy="889" rx="11" ry="4.5" transform="rotate(-14 584 889)" />
+        <ellipse cx="940" cy="890" rx="11" ry="4.5" transform="rotate(14 940 890)" />
+        <ellipse cx="964" cy="889" rx="11" ry="4.5" transform="rotate(-14 964 889)" />
+        <ellipse cx="1320" cy="890" rx="11" ry="4.5" transform="rotate(14 1320 890)" />
+        <ellipse cx="1344" cy="889" rx="11" ry="4.5" transform="rotate(-14 1344 889)" />
+      </g>
+
+      <!-- Tiny Crimson-Magenta Blossom Buds in Corners & Mid-Vines -->
+      <g fill="#c22563" stroke="#2b1c10" stroke-width="1">
+        <circle cx="44" cy="24" r="4.5" />
+        <circle cx="1556" cy="24" r="4.5" />
+        <circle cx="44" cy="876" r="4.5" />
+        <circle cx="1556" cy="876" r="4.5" />
+        <circle cx="620" cy="13" r="3.6" />
+        <circle cx="1010" cy="13" r="3.6" />
+        <circle cx="790" cy="887" r="3.6" />
+      </g>
+    </g>
+  </svg>
+
+  <div class="storybook-frame">
+    <main class="chronicle-shell">
+
+      <!-- LEFT 60%: THE MAP SKETCHBOOK + PANORAMIC STORYBOOK STRIP -->
+      <section class="map-panel" aria-label="The Merchant's Itinerary Map">
+        <div class="sketchbook-ribbon">
+          <div class="ribbon-title">
+            <svg width="22" height="22"><use href="#icon-wagon-mini" /></svg>
+            <span>The Merchant's Itinerary</span>
+          </div>
+          <div class="ribbon-controls">
+            <button id="btn-zoom-in" class="ink-btn" title="Zoom In">+</button>
+            <button id="btn-zoom-out" class="ink-btn" title="Zoom Out">-</button>
+            <button id="btn-zoom-reset" class="ink-btn" title="Reset Map Framing">Reset</button>
+            <button id="btn-toggle-prices" class="ink-btn active-toggle" title="Toggle Stale Price Marginalia">Stale Prices</button>
+            <button id="btn-toggle-scene" class="ink-btn active-toggle" title="Toggle Mauve Panoramic Strip">Vignette</button>
+            <button id="btn-toggle-night" class="ink-btn" title="Toggle Starry Indigo Travel View">Starry Night</button>
+            <button id="btn-end-month" class="ink-btn" title="View Chronicle & End-of-Month Reckoning">Chronicle</button>
+            <button id="btn-new-game" class="ink-btn primary" title="Start a Fresh Voyage">New Voyage</button>
+          </div>
+        </div>
+
+        <!-- Contextual Mauve-Rose Framed Panoramic Storybook Strip (ref: 195706, 195727, 195756) -->
+        <div id="scene-strip-wrap" class="scene-strip-wrap">
+          <div class="scene-strip-frame">
+            <svg id="scene-vignette-svg" viewBox="0 0 800 90" preserveAspectRatio="none">
+              <!-- Day Market / Pastoral Sunlit Backdrop -->
+              <g id="scene-day-layer">
+                <rect width="800" height="90" fill="#f3f5f8" />
+                <path d="M0 90 L0 48 Q220 26 420 55 T800 32 L800 90 Z" fill="url(#pattern-olive-lattice)" />
+                <path d="M360 90 L380 42 Q550 18 800 22 L800 90 Z" fill="url(#pattern-gold-starburst)" opacity="0.88" />
+                <!-- Radiant 8-Point Starburst Sun (ref: 195706) -->
+                <g transform="translate(88,42)" opacity="0.9">
+                  <polygon points="0,-34 7,-12 30,-20 14,-2 34,8 12,12 18,34 0,16 -18,34 -12,12 -34,8 -14,-2 -30,-20 -7,-12" fill="#f7c43e" stroke="#c96b27" stroke-width="1.3" />
+                  <circle r="15" fill="#fff394" stroke="#d9942a" stroke-width="1.4" />
+                </g>
+                <!-- Canvas Market Stalls (ref: 195756) -->
+                <g transform="translate(175,20)" stroke="#2b1c10" stroke-width="1.2">
+                  <rect x="0" y="34" width="66" height="24" fill="#9a7933" />
+                  <polygon points="-4,18 70,18 66,34 0,34" fill="#f4f2eb" />
+                  <rect x="86" y="34" width="66" height="24" fill="#9a7933" />
+                  <polygon points="82,18 156,18 152,34 86,34" fill="#f4f2eb" />
+                  <rect x="172" y="34" width="66" height="24" fill="#9a7933" />
+                  <polygon points="168,18 242,18 238,34 172,34" fill="#f4f2eb" />
+                </g>
+                <g id="scene-day-cart" transform="translate(595,46)">
+                  <use href="#icon-caravan" x="-36" y="-22" width="72" height="42" />
+                </g>
+              </g>
+
+              <!-- Deep Indigo-Violet Starry Night + Spiral Moon Layer (ref: 195727, 200205) -->
+              <g id="scene-night-layer" style="display:none;">
+                <rect width="800" height="90" fill="#18194a" />
+                <!-- Swirling Golden Crescent Moon (ref: 195727) -->
+                <g transform="translate(650,36)">
+                  <path d="M-8,-28 C18,-28 32,-10 24,14 C16,32 -12,34 -24,18 C-10,24 8,18 12,2 C15,-12 4,-22 -8,-28 Z" fill="#f7c844" stroke="#8e5612" stroke-width="1.4" />
+                </g>
+                <!-- Twinkling Golden Stars -->
+                <g fill="#ffe25c">
+                  <circle cx="290" cy="18" r="2.2" />
+                  <circle cx="370" cy="30" r="1.8" />
+                  <circle cx="455" cy="14" r="2.6" />
+                  <circle cx="520" cy="24" r="2.0" />
+                  <circle cx="740" cy="19" r="2.5" />
+                  <circle cx="765" cy="52" r="2.0" />
+                </g>
+                <!-- Starburst Purple & Teal Sloping Hillsides -->
+                <path d="M0 18 L540 90 L0 90 Z" fill="url(#pattern-violet-stars)" />
+                <path d="M0 32 L130 50 L100 90 L0 90 Z" fill="url(#pattern-teal-stipple)" opacity="0.85" />
+                <path d="M180 54 L290 66 L250 90 L140 90 Z" fill="url(#pattern-teal-stipple)" opacity="0.85" />
+                <!-- Golden Castle Gate at Crest -->
+                <g transform="translate(46,16)" fill="#dfbd4c" stroke="#2b1c10" stroke-width="1.1">
+                  <rect x="-35" y="-10" width="66" height="22" />
+                  <rect x="31" y="-16" width="12" height="28" />
+                  <rect x="-8" y="0" width="12" height="12" fill="#462815" />
+                </g>
+                <!-- Marching Caravan Along Night Crest -->
+                <g id="scene-night-cart" transform="translate(245,42) rotate(8)">
+                  <use href="#icon-caravan" x="-36" y="-22" width="72" height="42" />
+                </g>
+              </g>
+            </svg>
+            <span id="scene-caption-pill" class="scene-caption-pill">Sunlit Trade Yard</span>
+          </div>
+        </div>
+
+        <!-- Active Realm Map Header & Switcher -->
+        <div id="realm-banner" class="realm-banner"></div>
+
+        <div id="map-canvas-wrap" class="map-canvas-wrap">
+          <svg id="itinerary-map" viewBox="0 0 920 640" preserveAspectRatio="xMidYMid meet">
+            <rect width="920" height="640" fill="url(#parchment-grain)" />
+            <rect width="920" height="640" fill="url(#fabric-weave)" />
+            <!-- Soft Watercolor Lakes & Rivers Decorative Backdrop Layer -->
+            <g id="layer-backdrop" filter="url(#hand-drawn)"></g>
+            <!-- Cartographic Content Root (rendered by cartographer.js) -->
+            <g id="map-viewport" filter="url(#hand-drawn)">
+              <g id="layer-foreign-veil"></g>
+              <g id="layer-roads"></g>
+              <g id="layer-leads"></g>
+              <g id="layer-crossings"></g>
+              <g id="layer-nodes"></g>
+              <g id="layer-labels"></g>
+              <g id="layer-caravan"></g>
+            </g>
+          </svg>
+
+          <div class="map-legend">
+            <strong>Cartographer's Key</strong><br />
+            <span>&#9679; Ochre Ribbon: Known Road</span><br />
+            <span>&#8943; Dotted Path: Uncharted Lead</span><br />
+            <span>&#9670; Gate Keep: Sovereign Border</span>
+          </div>
+
+          <aside id="map-inspector" class="map-inspector hidden" aria-label="Selected Map Node Inspector"></aside>
+        </div>
+
+        <!-- Bottom Active Travel Strip -->
+        <div id="travel-bar" class="travel-bar hidden">
+          <div style="min-width: 195px;">
+            <strong id="travel-route-title">Traveling...</strong>
+            <div id="travel-route-meta" class="muted" style="color: #efe1b2;">Clear skies</div>
+          </div>
+          <div class="travel-progress-track">
+            <div id="travel-progress-fill" class="travel-progress-fill"></div>
+          </div>
+          <div id="travel-progress-text" style="font-size: 12px; font-weight: 700; min-width: 85px; text-align: right;">0.0 / 0.0d</div>
+          <button id="btn-travel-step" class="ink-btn primary">Advance 1 Day</button>
+          <button id="btn-auto-march" class="ink-btn green">Auto-March</button>
+        </div>
+      </section>
+
+      <!-- RIGHT 40%: THE LEDGER & COUNTING-HOUSE INTERFACE -->
+      <section class="ledger-panel" aria-label="The Ledger and Counting-House">
+        <!-- Status Banner -->
+        <header id="status-banner" class="status-banner"></header>
+
+        <!-- Work Queue Timers -->
+        <div id="work-queue-strip" class="work-queue-strip hidden"></div>
+
+        <!-- Collapsible Party Ledger -->
+        <details id="party-drawer" class="ledger-drawer">
+          <summary>
+            <span>Mercenary Retinue &amp; Party Ledger</span>
+            <span id="party-summary-badge" class="muted">0 hired</span>
+          </summary>
+          <div id="party-cards" class="party-cards"></div>
+        </details>
+
+        <!-- Venue Navigation Tabs -->
+        <nav id="venue-tabs" class="venue-tabs" aria-label="City Venues"></nav>
+
+        <!-- Active Venue Scroll -->
+        <div class="venue-scroll">
+          <div id="travel-lock-overlay" class="travel-lock-overlay hidden">
+            <svg width="56" height="40"><use href="#icon-caravan" /></svg>
+            <h3 style="margin: 8px 0 4px 0; color: #f4c14e;">Caravan on the High Road</h3>
+            <p style="max-width: 320px; font-size: 12.5px; line-height: 1.45;">
+              Municipal markets, taverns, and stables are inaccessible while your team is marching between settlements.
+              Use <strong>Advance 1 Day</strong> or <strong>Auto-March</strong> below the Itinerary Map.
+            </p>
+          </div>
+          <div id="venue-content"></div>
+        </div>
+
+        <!-- Collapsible Journey Marginalia -->
+        <details id="journey-drawer" class="ledger-drawer" open>
+          <summary>
+            <span>Chronicle Marginalia (Recent Events)</span>
+            <span class="muted">Live Journal</span>
+          </summary>
+          <div id="journey-list" class="journey-list"></div>
+        </details>
+      </section>
+
+    </main>
+  </div>
+
+  <!-- Modal Backdrop for Crises, Road Encounters, Gatehouse Customs, Border Checks & Tallage -->
+  <div id="modal-backdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div id="modal-scroll" class="modal-scroll"></div>
+  </div>
+
+  <!-- Toast Stack -->
+  <div id="toast-stack" class="toast-stack" aria-live="polite"></div>
+
+  <script src="/static/cartographer.js"></script>
+</body>
+</html>

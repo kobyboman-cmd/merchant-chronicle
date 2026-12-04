@@ -357,12 +357,40 @@ class MerchantGameCLI:
                     f"[bold magenta]✦ TOWN FEVER ({rem_days}d left): {active_fever.title}[/bold magenta] — {active_fever.subtitle}"
                 )
 
+            # Active Layover Timers Banner (parallel asynchronous orders & scouts)
+            timer_parts: List[str] = []
+            wo = getattr(self.player, "active_wagon_order", None)
+            lo = getattr(self.player, "active_livery_order", None)
+            mo = getattr(self.player, "active_mill_order", None)
+            if wo:
+                rem_w = max(1, wo["completion_day"] - self.engine.current_day)
+                timer_parts.append(f"[yellow]Wagon:[/yellow] {wo['description']} ({rem_w}d left)")
+            if lo:
+                rem_l = max(1, lo["completion_day"] - self.engine.current_day)
+                timer_parts.append(f"[yellow]Horse:[/yellow] {lo['description']} ({rem_l}d left)")
+            if mo:
+                rem_m = max(1, mo["completion_day"] - self.engine.current_day)
+                timer_parts.append(f"[cyan]Mill:[/cyan] {mo['description']} ({rem_m}d left)")
+            en_route_scouts = [m for m in getattr(self.player, "active_scout_missions", []) if m.status == "EN_ROUTE"]
+            if en_route_scouts:
+                soonest = max(1, min(m.return_day for m in en_route_scouts) - self.engine.current_day)
+                timer_parts.append(f"[green]Scouts:[/green] {len(en_route_scouts)} out ({soonest}d left)")
+            if timer_parts:
+                console.print(Panel(
+                    " | ".join(timer_parts),
+                    title="[bold cyan]Active Layover Timers (Ticking in Parallel)[/bold cyan]",
+                    border_style="cyan",
+                ))
+
+            is_dep_locked, _ = self.player.has_departure_lock() if hasattr(self.player, "has_departure_lock") else (False, [])
+            gate_tag = " [bold red][LOCKED — Gear in Shop][/bold red]" if is_dep_locked else ""
+
             console.print("\n[bold yellow]What is your next enterprise?[/bold yellow]")
             console.print("  [1] Marketplace (Buy / Sell Commodities)")
             console.print("  [2] The Tavern (Road Gossip, Rural Satellite Leads & Forensic Inquiries)")
             console.print("  [3] The Barracks (Inspect Retinue & Hire Mercenaries)")
-            console.print("  [4] Gatehouse (Select Trade Route & Depart)")
-            console.print("  [5] Rest & Wait One Day (Advance simulation, pay daily wages)")
+            console.print(f"  [4] Gatehouse (Select Trade Route & Depart){gate_tag}")
+            console.print("  [5] Spend 1 Day in Town (Inn Rest, Shore-Leave, Hustle, Forensics & Fever)")
             console.print("  [6] Inspect Ledger & Chronicle Log")
 
             guilds_present = self.world.get_guilds_in_city(city.city_id)
@@ -716,27 +744,34 @@ class MerchantGameCLI:
                 border_style="cyan",
             ))
 
+            mo = getattr(self.player, "active_mill_order", None)
+            if mo:
+                rem_m = max(1, mo["completion_day"] - self.engine.current_day)
+                console.print(
+                    f"[bold yellow]Active Mill Order:[/bold yellow] {mo['description']} at {mo['city_name']} "
+                    f"(Ready Day {mo['completion_day']}, {rem_m}d left). Spend days in town to collect."
+                )
+                Prompt.ask("\nPress Enter to return")
+                break
+
             if max_refine <= 0:
                 console.print(f"[yellow]You lack sufficient {in_comm}" + (f" or {fuel_comm} fuel" if fuel_comm else "") + " to refine a batch.[/yellow]")
                 Prompt.ask("\nPress Enter to return")
                 break
 
-            qty_str = Prompt.ask(f"Enter quantity of {in_comm} to refine (Max: {max_refine}, 0 to return)", default=str(max_refine))
+            qty_str = Prompt.ask(f"Enter quantity of {in_comm} to drop off for refining (Max: {max_refine}, 0 to return)", default=str(max_refine))
             if qty_str == "0":
                 break
             try:
                 qty = float(qty_str)
                 if qty > 0:
-                    ok, msg, details = self.player.refine_cargo_at_facility(
+                    ok, msg = self.player.start_mill_order(
                         city=city,
                         quantity=qty,
-                        world=self.world,
-                        ledger=self.ledger,
                         day=self.engine.current_day,
-                        engine=self.engine,
                     )
                     if ok:
-                        console.print(Panel(f"[bold green]Refining Completed![/bold green]\n\n{msg}", border_style="green"))
+                        console.print(Panel(f"[bold green]Mill Batch Dropped Off (0 Instant Days)[/bold green]\n\n{msg}", border_style="green"))
                     else:
                         console.print(f"[red]{msg}[/red]")
                     Prompt.ask("Press Enter to continue")
@@ -1564,6 +1599,30 @@ class MerchantGameCLI:
 
     def travel_selection_menu(self) -> bool:
         city = self.world.get_city(self.player.current_city)
+        locked, lock_reasons = self.player.has_departure_lock() if hasattr(self.player, "has_departure_lock") else (False, [])
+        if locked:
+            console.clear()
+            self.render_header()
+            console.print(Panel(
+                "[bold red]DEPARTURE LOCKED — GEAR STILL IN TOWN SHOPS[/bold red]\n\n"
+                + "\n".join(f"  * {r}" for r in lock_reasons)
+                + "\n\n[dim]Pass time in town via [5] Spend 1 Day in Town while these timers finish in parallel, "
+                "or force an emergency pull-out if a Guild loan deadline threatens.[/dim]",
+                border_style="red",
+            ))
+            console.print("\n  [P] Emergency Override: Pull Gear Out of Shop Early (Forfeits remaining work!)")
+            console.print("  [B] Return to City Square and pass time")
+            pick = Prompt.ask("Choose action", choices=["p", "P", "b", "B"], default="b")
+            if pick.lower() == "p":
+                if Confirm.ask("Pull gear out early and forfeit unfinished repairs/stamina recovery?"):
+                    _, pull_msg = self.player.pull_gear_out_early(self.engine.current_day, self.ledger)
+                    console.print(Panel(f"[yellow]{pull_msg}[/yellow]", border_style="yellow"))
+                    Prompt.ask("Press Enter to continue")
+                else:
+                    return False
+            else:
+                return False
+
         neighbors = self.world.get_neighbors(city.city_id)
 
         console.clear()
@@ -2450,10 +2509,16 @@ class MerchantGameCLI:
             console.clear()
             self.render_header()
             cond = self.player.wagon_condition
+            wo = getattr(self.player, "active_wagon_order", None)
+            order_banner = ""
+            if wo:
+                rem = max(1, wo["completion_day"] - self.engine.current_day)
+                order_banner = f"\n[bold yellow]Active Yard Work Order:[/bold yellow] {wo['description']} (Ready Day {wo['completion_day']}, {rem}d left)"
+
             console.print(Panel(
                 f"[bold cyan]WHEELWRIGHT REPAIRS - {city.name}[/bold cyan]\n"
                 f"Current Wagon Condition: [bold]{cond:.1f}%[/bold] (Cap: 100.0%)\n"
-                f"Settlement Tier: [bold]{city.tier.value}[/bold]",
+                f"Settlement Tier: [bold]{city.tier.value}[/bold]{order_banner}",
                 border_style="cyan",
             ))
 
@@ -2465,8 +2530,8 @@ class MerchantGameCLI:
             has_scarcity = (timber_stock <= 0.0 or iron_stock <= 0.0)
 
             # Option 1: Patch-Up (available everywhere)
-            console.print("\n[bold]Available Maintenance Packages:[/bold]")
-            console.print("  [1] Quick Patch-Up (1 Day, 15.0g)")
+            console.print("\n[bold]Drop-Off Maintenance Packages (Ticks in Background):[/bold]")
+            console.print("  [1] Drop Off for Quick Patch-Up (1 Day wait, 15.0g)")
             console.print("      * Greases spindles, tightens loose spokes, hammers wedge pins.")
             console.print("      * Restores [green]+20.0%[/green] condition (capped at [yellow]75.0%[/yellow]).")
 
@@ -2482,11 +2547,11 @@ class MerchantGameCLI:
 
             if is_settlement_town_or_metro:
                 scarcity_note = " [bold red](+75% Scarcity Surcharge: Timber/Iron depleted!)[/bold red]" if has_scarcity else ""
-                console.print(f"  [2] Complete Wheelwright Overhaul ({overhaul_days} Days, {overhaul_cost:.1f}g){scarcity_note}")
+                console.print(f"  [2] Drop Off for Complete Overhaul ({overhaul_days} Days wait, {overhaul_cost:.1f}g){scarcity_note}")
                 console.print("      * Strips wheels down to hubs, re-shoes iron tires in forge furnace, true axle alignment.")
                 console.print("      * Restores condition to [bold green]100.0% (Pristine)[/bold green].")
             else:
-                console.print("  [2] Complete Wheelwright Overhaul [dim](Requires a Town or Metropolis workshop)[/dim]")
+                console.print("  [2] Drop Off for Complete Overhaul [dim](Requires a Town or Metropolis workshop)[/dim]")
 
             console.print("  [B] Back to Yard")
 
@@ -2499,34 +2564,50 @@ class MerchantGameCLI:
                 break
 
             if choice == "1":
+                if wo:
+                    console.print("[yellow]Wagon already has an active Wheelwright order in progress.[/yellow]")
+                    Prompt.ask("Press Enter to continue")
+                    continue
                 if self.player.gold < 15.0:
                     console.print("[red]Insufficient coin (15.0g required).[/red]")
                     Prompt.ask("Press Enter to continue")
                     continue
-                confirm = Confirm.ask("Commission 1-day patch-up for 15.0g?")
-                if confirm:
-                    self.engine.step_one_day(skip_crisis_check=True)
-                    success, msg = self.player.repair_wagon(
-                        amount=20.0, max_cap=75.0, cost=15.0, days=1, location_id=city.city_id, day=self.engine.current_day
+                if Confirm.ask("Drop off wagon for 1-day patch-up (15.0g, ticks while you pass time in town)?"):
+                    ok, msg = self.player.start_wagon_order(
+                        order_type="PATCH_UP",
+                        city=city,
+                        day=self.engine.current_day,
+                        cost=15.0,
+                        duration_days=1,
+                        target_condition=75.0,
+                        repair_amount=20.0,
+                        description="Quick Patch-Up (+20% up to 75%)",
                     )
-                    console.print(Panel(f"[bold green]Patch-Up Completed![/bold green]\n\n{msg}", border_style="green"))
+                    console.print(Panel(f"[bold green]Wagon Dropped Off (0 Instant Days)[/bold green]\n\n{msg}", border_style="green"))
                     Prompt.ask("Press Enter to continue")
 
             elif choice == "2" and is_settlement_town_or_metro:
+                if wo:
+                    console.print("[yellow]Wagon already has an active Wheelwright order in progress.[/yellow]")
+                    Prompt.ask("Press Enter to continue")
+                    continue
                 if self.player.gold < overhaul_cost:
                     console.print(f"[red]Insufficient coin ({overhaul_cost:.1f}g required).[/red]")
                     Prompt.ask("Press Enter to continue")
                     continue
-                confirm = Confirm.ask(f"Commission {overhaul_days}-day complete overhaul for {overhaul_cost:.1f}g?")
-                if confirm:
-                    console.print(f"[dim]The wheelwright strips your wagon to the chassis for {overhaul_days} days...[/dim]")
-                    for _ in range(overhaul_days):
-                        self.engine.step_one_day(skip_crisis_check=True)
-                    needed = 100.0 - self.player.wagon_condition
-                    success, msg = self.player.repair_wagon(
-                        amount=needed, max_cap=100.0, cost=overhaul_cost, days=overhaul_days, location_id=city.city_id, day=self.engine.current_day
+                if Confirm.ask(f"Drop off wagon for {overhaul_days}-day complete overhaul ({overhaul_cost:.1f}g)?"):
+                    needed = max(0.0, 100.0 - self.player.wagon_condition)
+                    ok, msg = self.player.start_wagon_order(
+                        order_type="OVERHAUL",
+                        city=city,
+                        day=self.engine.current_day,
+                        cost=overhaul_cost,
+                        duration_days=overhaul_days,
+                        target_condition=100.0,
+                        repair_amount=needed,
+                        description="Complete Overhaul (to 100%)",
                     )
-                    console.print(Panel(f"[bold green]Complete Overhaul Finished![/bold green]\n\n{msg}", border_style="green"))
+                    console.print(Panel(f"[bold green]Wagon Dropped Off (0 Instant Days)[/bold green]\n\n{msg}", border_style="green"))
                     Prompt.ask("Press Enter to continue")
 
     def wheelwright_upgrades_menu(self):
@@ -2536,10 +2617,12 @@ class MerchantGameCLI:
             self.render_header()
             upgrades = self.player.wagon_upgrades
             is_town_or_metro = city.tier in (SettlementTier.TOWN, SettlementTier.METROPOLIS)
+            wo = getattr(self.player, "active_wagon_order", None)
 
             console.print(Panel(
                 f"[bold cyan]WAGON CRAFT UPGRADES - {city.name}[/bold cyan]\n"
-                "Install specialized hardware, waterproofed tarpaulins, and concealed chambers.",
+                "Drop wagon off to fit specialized hardware, waterproofed tarpaulins, and concealed chambers."
+                + (f"\n[bold yellow]Active Yard Order:[/bold yellow] {wo['description']} (Ready Day {wo['completion_day']})" if wo else ""),
                 border_style="cyan",
             ))
 
@@ -2547,19 +2630,19 @@ class MerchantGameCLI:
             tilt_owned = WagonUpgrade.WAXED_CANVAS_TILT.value in upgrades
             smuggler_owned = WagonUpgrade.HIDDEN_SMUGGLER_COMPARTMENT.value in upgrades
 
-            console.print("\n[bold]Masterwork Craft Upgrades:[/bold]")
+            console.print("\n[bold]Masterwork Craft Upgrades (0 Instant Days — Parallel Wait):[/bold]")
             if axles_owned:
                 console.print("  [1] Iron-Reinforced Axles [bold green][INSTALLED][/bold green]")
             elif not is_town_or_metro:
                 console.print("  [1] Iron-Reinforced Axles [dim](Requires Town or Metropolis forge)[/dim]")
             else:
-                console.print("  [1] Iron-Reinforced Axles (Cost: 120.0g, Duration: 2 Days)")
+                console.print("  [1] Iron-Reinforced Axles (Cost: 120.0g, Wait: 2 Days)")
                 console.print("      * Fitted wrought-iron braces reduce all travel wear by [bold green]-35%[/bold green].")
 
             if tilt_owned:
                 console.print("  [2] Waxed Canvas Tilt [bold green][INSTALLED][/bold green]")
             else:
-                console.print("  [2] Waxed Canvas Tilt (Cost: 60.0g, Duration: 1 Day)")
+                console.print("  [2] Waxed Canvas Tilt (Cost: 60.0g, Wait: 1 Day)")
                 console.print("      * Boiled-linseed tarpaulins 100% protect Grain and Salt/Spice from water damage during stormy river crossings.")
 
             if smuggler_owned:
@@ -2567,7 +2650,7 @@ class MerchantGameCLI:
             elif not is_town_or_metro:
                 console.print("  [3] Hidden Smuggler Compartment [dim](Requires Town or Metropolis carpenter)[/dim]")
             else:
-                console.print("  [3] Hidden Smuggler Compartment (Cost: 90.0g, Duration: 2 Days)")
+                console.print("  [3] Hidden Smuggler Compartment (Cost: 90.0g, Wait: 2 Days)")
                 console.print("      * False double floorboards reduce customs audit suspicion by [bold green]-15%[/bold green].")
 
             console.print("  [B] Back to Yard")
@@ -2584,45 +2667,33 @@ class MerchantGameCLI:
             if choice.lower() == "b":
                 break
 
-            if choice == "1":
-                if self.player.gold < 120.0:
-                    console.print("[red]Insufficient gold (120.0g required).[/red]")
-                    Prompt.ask("Press Enter to continue")
-                    continue
-                if Confirm.ask("Install Iron-Reinforced Axles (120.0g, 2 Days)?"):
-                    for _ in range(2):
-                        self.engine.step_one_day(skip_crisis_check=True)
-                    success, msg = self.player.install_wagon_upgrade(
-                        WagonUpgrade.IRON_REINFORCED_AXLES.value, cost=120.0, days=2, location_id=city.city_id, day=self.engine.current_day
-                    )
-                    console.print(Panel(f"[bold green]Axles Installed![/bold green]\n\n{msg}", border_style="green"))
-                    Prompt.ask("Press Enter to continue")
+            if wo:
+                console.print("[yellow]Wagon already has an active Wheelwright order in progress.[/yellow]")
+                Prompt.ask("Press Enter to continue")
+                continue
 
-            elif choice == "2":
-                if self.player.gold < 60.0:
-                    console.print("[red]Insufficient gold (60.0g required).[/red]")
+            upgrade_specs = {
+                "1": (WagonUpgrade.IRON_REINFORCED_AXLES.value, 120.0, 2, "Iron-Reinforced Axles"),
+                "2": (WagonUpgrade.WAXED_CANVAS_TILT.value, 60.0, 1, "Waxed Canvas Tilt"),
+                "3": (WagonUpgrade.HIDDEN_SMUGGLER_COMPARTMENT.value, 90.0, 2, "Hidden Smuggler Compartment"),
+            }
+            if choice in upgrade_specs:
+                upg_val, cost, days, label = upgrade_specs[choice]
+                if self.player.gold < cost:
+                    console.print(f"[red]Insufficient gold ({cost:.1f}g required).[/red]")
                     Prompt.ask("Press Enter to continue")
                     continue
-                if Confirm.ask("Install Waxed Canvas Tilt (60.0g, 1 Day)?"):
-                    self.engine.step_one_day(skip_crisis_check=True)
-                    success, msg = self.player.install_wagon_upgrade(
-                        WagonUpgrade.WAXED_CANVAS_TILT.value, cost=60.0, days=1, location_id=city.city_id, day=self.engine.current_day
+                if Confirm.ask(f"Drop wagon off to install {label} ({cost:.1f}g, {days}d wait)?"):
+                    ok, msg = self.player.start_wagon_order(
+                        order_type="UPGRADE",
+                        city=city,
+                        day=self.engine.current_day,
+                        cost=cost,
+                        duration_days=days,
+                        upgrade_name=upg_val,
+                        description=label,
                     )
-                    console.print(Panel(f"[bold green]Waxed Tilt Fitted![/bold green]\n\n{msg}", border_style="green"))
-                    Prompt.ask("Press Enter to continue")
-
-            elif choice == "3":
-                if self.player.gold < 90.0:
-                    console.print("[red]Insufficient gold (90.0g required).[/red]")
-                    Prompt.ask("Press Enter to continue")
-                    continue
-                if Confirm.ask("Install Hidden Smuggler Compartment (90.0g, 2 Days)?"):
-                    for _ in range(2):
-                        self.engine.step_one_day(skip_crisis_check=True)
-                    success, msg = self.player.install_wagon_upgrade(
-                        WagonUpgrade.HIDDEN_SMUGGLER_COMPARTMENT.value, cost=90.0, days=2, location_id=city.city_id, day=self.engine.current_day
-                    )
-                    console.print(Panel(f"[bold green]Smuggler Hold Constructed![/bold green]\n\n{msg}", border_style="green"))
+                    console.print(Panel(f"[bold green]Upgrade Scheduled (0 Instant Days)[/bold green]\n\n{msg}", border_style="green"))
                     Prompt.ask("Press Enter to continue")
 
     def layover_activities_menu(self):
@@ -2632,7 +2703,7 @@ class MerchantGameCLI:
             self.render_header()
             console.print(Panel(
                 f"[bold cyan]PRODUCTIVE CITY LAYOVERS - {city.name}[/bold cyan]\n"
-                "While waiting on scouts, wagon repairs, or market price swings, choose how your caravan spends time in town.",
+                "While waiting on scouts, wagon repairs, horse rest, or market price swings, spend time in town.",
                 border_style="cyan",
             ))
 
@@ -2654,8 +2725,8 @@ class MerchantGameCLI:
             num_days = int(days_str)
 
             for d in range(num_days):
-                self.engine.step_one_day(skip_crisis_check=True)
-                curr_day = self.engine.current_day
+                telemetry = self.engine.step_one_day(skip_crisis_check=True)
+                curr_day = telemetry["day"]
 
                 if choice == "1":
                     success, msg, trait_info = self.player.shore_leave_layover(curr_day, city.city_id)
@@ -2666,14 +2737,16 @@ class MerchantGameCLI:
                 elif choice == "3":
                     success, msg = self.player.brokerage_hustle_layover(curr_day, city.city_id, earnings=20.0)
                     console.print(f"[bold yellow]Day {curr_day}:[/bold yellow] {msg}")
+                for alert in telemetry.get("completed_orders", []):
+                    console.print(f"[bold green]✦ READY FOR PICKUP:[/bold green] {alert}")
 
             Prompt.ask("\nPress Enter to conclude layover")
 
     def livery_stable_menu(self):
         """
         Dedicated Livery Stable, Farrier, and Horse-Fair UI:
-        Rest/feed draft team (advancing 1 day cleanly), re-shoe thrown/worn iron shoes,
-        and swap draft animal teams at Town/Metropolis horse-fairs.
+        Non-blocking 0-day drop-offs that tick down in parallel while you kill time in town,
+        plus instant farrier touch-ups and Horse-Fair swaps.
         """
         city = self.world.get_city(self.player.current_city)
         while True:
@@ -2688,54 +2761,72 @@ class MerchantGameCLI:
             farrier_cost = float(prof.get("farrier_cost", 8.0))
             shoe_label = "Replace Iron Shoes" if prof["requires_shoeing"] else "Trim & Oil Cleft Hooves"
             well_fed_note = f"[bold green]Active through Day {da.well_fed_until_day} (+10% speed)[/bold green]" if da.is_well_fed(self.engine.current_day) else "[dim]None[/dim]"
+            lo = getattr(self.player, "active_livery_order", None)
+            lo_note = (
+                f"\n[bold yellow]Active Stabled Order:[/bold yellow] {lo['description']} (Ready Day {lo['completion_day']})"
+                if lo else ""
+            )
 
             console.print(Panel(
                 f"[bold cyan]LIVERY STABLE, FARRIER & HORSE-FAIR - {city.name}[/bold cyan]\n"
                 f"Team: [bold yellow]{da.name}[/bold yellow] ({da.animal_type.value}) — {prof['description']}\n"
                 f"Stamina: [bold]{da.stamina:.0f}%[/bold] | Shoes/Hooves: [bold]{da.shoe_condition:.0f}%[/bold] | "
                 f"Health: [bold]{da.health_status.value}[/bold]" + (" [bold red](THROWN SHOE!)[/bold red]" if da.thrown_shoe else "") + "\n"
-                f"Well-Fed Buff: {well_fed_note}"
+                f"Well-Fed Buff: {well_fed_note}{lo_note}"
                 + ("\n[bold green]✦ Mule-Whisperer Retainer Bonus Active:[/bold green] Calmer teams, lower stamina drain & road speed bonus!" if has_whisperer else ""),
                 border_style="cyan",
             ))
 
-            console.print("\n[bold yellow]Stable Services:[/bold yellow]")
-            console.print("  [1] 1-Day Stable Rest — Straw & Hay (Cost: 3.0g | +45% Stamina, clears Footsore)")
-            console.print("  [2] 1-Day Stable Rest — Prime Oats & Mash (Cost: 10.0g | +85% Stamina, cures Lameness, +10% 2-day Well-Fed Buff)")
-            console.print(f"  [3] Farrier Service — {shoe_label} (Cost: {farrier_cost:.1f}g, Instant | Restores Shoes to 100%, clears Thrown Shoe)")
+            console.print("\n[bold yellow]Livery Drop-Offs & Stable Services:[/bold yellow]")
+            console.print("  [1] Drop Off Horse — 1-Day Straw & Hay (Cost: 3.0g | +45% Stamina, clears Footsore, 0 instant days)")
+            console.print("  [2] Drop Off Horse — 1-Day Prime Oats & Mash (Cost: 10.0g | +85% Stamina, cures Lameness, +10% 2d Well-Fed)")
+            console.print(f"  [3] Drop Off Horse — 2-Day Full Recovery + Farrier (Cost: {16.0 + farrier_cost:.1f}g | 100% Stamina, Shoes 100%, 2d Well-Fed)")
+            console.print(f"  [4] Instant Farrier Service — {shoe_label} (Cost: {farrier_cost:.1f}g | Restores Shoes to 100%)")
             if is_town_or_metro:
-                console.print("  [4] Town Horse-Fair — Swap Draft Team (Cart-Horse / Heavy Ox-Team / Mountain Mules)")
+                console.print("  [5] Town Horse-Fair — Swap Draft Team (Cart-Horse / Heavy Ox-Team / Mountain Mules)")
             else:
-                console.print("  [4] Town Horse-Fair [dim](Available only in Towns & Metropolises)[/dim]")
+                console.print("  [5] Town Horse-Fair [dim](Available only in Towns & Metropolises)[/dim]")
             console.print("  [B] Return to City Square")
 
-            choices = ["1", "2", "3", "b", "B"]
+            choices = ["1", "2", "3", "4", "b", "B"]
             if is_town_or_metro:
-                choices.append("4")
+                choices.append("5")
 
             pick = Prompt.ask("\nSelect stable option", choices=choices, default="b")
             if pick.lower() == "b":
                 break
-            elif pick in ("1", "2"):
-                feed_tier = "STANDARD" if pick == "1" else "PRIME_OATS"
-                needed = 3.0 if pick == "1" else 10.0
-                if self.player.gold < needed:
-                    console.print(f"[red]Insufficient coin ({needed:.1f}g needed).[/red]")
+            elif pick in ("1", "2", "3"):
+                if lo:
+                    console.print(f"[yellow]{da.name} is already stabled in Livery (ready Day {lo['completion_day']}).[/yellow]")
                     Prompt.ask("Press Enter to continue")
                     continue
-                if Confirm.ask(f"Spend 1 day at the Livery Stable ({needed:.1f}g)?"):
-                    telemetry = self.engine.step_one_day(skip_crisis_check=True)
-                    _, msg, _ = self.player.livery_rest_animal(feed_tier, city, telemetry["day"], self.ledger)
-                    for fu in telemetry.get("fever_updates", []):
-                        console.print(f"[magenta]✦ Town Fever Update: {fu}[/magenta]")
-                    console.print(Panel(f"[bold green]Stable Care Complete[/bold green]\n\n{msg}", border_style="green"))
+                if pick == "1":
+                    feed_tier, dur, farrier = "STANDARD", 1, False
+                elif pick == "2":
+                    feed_tier, dur, farrier = "PRIME_OATS", 1, False
+                else:
+                    feed_tier, dur, farrier = "PRIME_OATS", 2, True
+
+                ok, msg = self.player.start_livery_order(
+                    feed_type=feed_tier,
+                    city=city,
+                    day=self.engine.current_day,
+                    duration_days=dur,
+                    include_farrier=farrier,
+                )
+                style = "green" if ok else "red"
+                console.print(Panel(f"[{style}]{msg}[/{style}]", border_style=style))
+                Prompt.ask("Press Enter to continue")
+            elif pick == "4":
+                if lo:
+                    console.print(f"[yellow]Cannot run separate farrier visit while {da.name} is stabled.[/yellow]")
                     Prompt.ask("Press Enter to continue")
-            elif pick == "3":
+                    continue
                 ok, msg = self.player.farrier_shoe_animal(city, self.engine.current_day, self.ledger)
                 style = "green" if ok else "red"
                 console.print(Panel(f"[{style}]{msg}[/{style}]", border_style=style))
                 Prompt.ask("Press Enter to continue")
-            elif pick == "4" and is_town_or_metro:
+            elif pick == "5" and is_town_or_metro:
                 self._horse_fair_swap_menu(city)
 
     def _horse_fair_swap_menu(self, city: City):
@@ -2849,8 +2940,7 @@ class MerchantGameCLI:
             console.print(Panel(res.get("message", "Action completed."), border_style="cyan" if res.get("success") else "red"))
             if res.get("advances_day"):
                 telemetry = self.engine.step_one_day(skip_crisis_check=True)
-                for fu in telemetry.get("fever_updates", []):
-                    console.print(f"[magenta]✦ Day {telemetry['day']}: {fu}[/magenta]")
+                self._print_day_telemetry(telemetry)
             Prompt.ask("Press Enter to continue")
 
         if fever.status != "ACTIVE" and fever.resolved_summary:
@@ -2860,21 +2950,85 @@ class MerchantGameCLI:
             ))
             Prompt.ask("Press Enter to return to City Square")
 
-    def rest_one_day(self):
-        city = self.world.get_city(self.player.current_city)
-        console.print(f"\n[yellow]Resting in {city.name} for 1 day...[/yellow]")
-        telemetry = self.engine.step_one_day(skip_crisis_check=True)
+    def _print_day_telemetry(self, telemetry: Dict[str, Any]):
         wages, rations, overhead = calculate_mercenary_overhead(self.player.mercenaries)
         console.print(f"[green]Day {telemetry['day']} concluded. Paid {overhead:.1f}g in mercenary upkeep.[/green]")
-        domino_events = telemetry.get("domino_events", [])
-        for devt in domino_events:
+        for alert in telemetry.get("completed_orders", []):
+            console.print(f"[bold green]✦ LAYOVER ORDER READY: {alert}[/bold green]")
+        for devt in telemetry.get("domino_events", []):
             color = "bold red" if devt.event_type == "ROOT_SHOCK" else "bold magenta"
             console.print(f"[{color}]✦ Realm Shift: {devt.truth_summary}[/{color}]")
         for tr in telemetry.get("tax_lease_reports", []):
             console.print(f"[yellow]✦ Tax-Farm Proceeds ({tr['city_id'].title()}): +{tr['proceeds']:.1f}g ({tr['note']})[/yellow]")
         for fu in telemetry.get("fever_updates", []):
             console.print(f"[magenta]✦ Town Fever Update: {fu}[/magenta]")
-        Prompt.ask("Press Enter to continue")
+
+    def rest_one_day(self):
+        """
+        1-Day 'Killing Time' City Activity Menu:
+        Lets the player choose how to spend a waiting day while async Wagon, Livery,
+        Mill, and Scout timers tick down in parallel.
+        """
+        city = self.world.get_city(self.player.current_city)
+        console.clear()
+        self.render_header()
+
+        active_fever: Optional[ActiveTownFever] = (
+            self.engine.fever_manager.get_active_fever(city.city_id)
+            if hasattr(self.engine, "fever_manager") else None
+        )
+        console.print(Panel(
+            f"[bold cyan]SPEND 1 DAY IN {city.name.upper()}[/bold cyan]\n"
+            "Pass one day in town while dropped-off horse, wagon, mill, and scout timers advance together.",
+            border_style="cyan",
+        ))
+
+        console.print("\n[bold yellow]Choose Today's 1-Day City Activity:[/bold yellow]")
+        console.print("  [1] Rest Overnight at the Inn (1 Day, 2.0g | Quiet sleep; free on wagon cot if low on coin)")
+        console.print("  [2] Tavern Shore-Leave & Drinks with Guards (1 Day, 5.0g | +10 Morale & reveals 1 hidden trait)")
+        console.print("  [3] Counting-House Brokerage Hustle (1 Day, +20.0g Stipend | Appraise cargo to offset guard wages)")
+        console.print("  [4] Tavern Forensics & Rival Parley (1 Day | Uncover upstream CausalLedger mystery or parley with rivals)")
+        if active_fever:
+            console.print(f"  [5] Enter Town Fever: [magenta]{active_fever.title}[/magenta] (Play/Advance Fever Day)")
+        console.print("  [B] Cancel")
+
+        choices = ["1", "2", "3", "4", "b", "B"]
+        if active_fever:
+            choices.append("5")
+        pick = Prompt.ask("\nHow will Lawrence spend today?", choices=choices, default="1")
+        if pick.lower() == "b":
+            return
+
+        if pick == "5" and active_fever:
+            self.town_fever_menu(active_fever)
+            return
+
+        if pick == "1":
+            inn_fee = 2.0 if self.player.gold >= 2.0 else 0.0
+            if inn_fee > 0:
+                self.player.gold = round(self.player.gold - inn_fee, 2)
+                city.wealth = round(city.wealth + inn_fee, 2)
+            telemetry = self.engine.step_one_day(skip_crisis_check=True)
+            msg = f"Rested overnight at {city.name}'s inn ({inn_fee:.0f}g)." if inn_fee > 0 else f"Camped by the wagon yard in {city.name} (0g)."
+            console.print(f"\n[yellow]{msg}[/yellow]")
+            self._print_day_telemetry(telemetry)
+        elif pick == "2":
+            telemetry = self.engine.step_one_day(skip_crisis_check=True)
+            ok, msg, _ = self.player.shore_leave_layover(telemetry["day"], city.city_id)
+            console.print(f"\n[bold green]Day {telemetry['day']}:[/bold green] {msg}")
+            self._print_day_telemetry(telemetry)
+        elif pick == "3":
+            telemetry = self.engine.step_one_day(skip_crisis_check=True)
+            ok, msg = self.player.brokerage_hustle_layover(telemetry["day"], city.city_id, earnings=20.0)
+            console.print(f"\n[bold yellow]Day {telemetry['day']}:[/bold yellow] {msg}")
+            self._print_day_telemetry(telemetry)
+        elif pick == "4":
+            telemetry = self.engine.step_one_day(skip_crisis_check=True)
+            ok, msg, _ = self.player.archive_forensics_layover(telemetry["day"], city.city_id, self.world, self.ledger)
+            console.print(f"\n[bold cyan]Day {telemetry['day']}:[/bold cyan] {msg}")
+            self._print_day_telemetry(telemetry)
+
+        Prompt.ask("\nPress Enter to continue")
 
     def view_chronicler_log(self):
         console.clear()
@@ -3094,8 +3248,27 @@ def run_automated_demo():
 
 
 if __name__ == "__main__":
-    if "--demo" in sys.argv or "--test" in sys.argv:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="The Merchant Chronicle")
+    parser.add_argument("--demo", "--test", action="store_true", help="Run automated 30-day headless verification demo")
+    parser.add_argument("--cli", action="store_true", help="Run legacy Rich terminal CLI loop")
+    parser.add_argument("--port", type=int, default=8080, help="Local web server port (default: 8080)")
+    parser.add_argument("--no-browser", action="store_true", help="Do not auto-open the web browser")
+    parser.add_argument("--seed", type=int, default=None, help="Optional world generation seed")
+    args = parser.parse_args()
+
+    if args.demo:
         run_automated_demo()
-    else:
-        game = MerchantGameCLI()
+    elif args.cli:
+        game = MerchantGameCLI(seed=args.seed)
         game.main_city_loop()
+    else:
+        from engine.web_server import start_web_server
+
+        start_web_server(
+            host="127.0.0.1",
+            port=args.port,
+            open_browser=not args.no_browser,
+            seed=args.seed,
+        )

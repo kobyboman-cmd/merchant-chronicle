@@ -169,6 +169,25 @@ class TestMerchantGuilds(unittest.TestCase):
         self.assertEqual(default_evts[0].mechanical_delta["seized_bank"], 50.0)
         self.assertGreater(default_evts[0].mechanical_delta["repossessed_value"], 0.0)
 
+    def test_default_guillotine_without_bank_deposit(self):
+        """Regression test: defaulting on the road with no bank account entry must not raise KeyError."""
+        rowen = self.world.get_guild("guild_rowen")
+        self.player.guild_bank_balances.clear()
+        self.player.inventory[Commodity.GRAIN.value] = 15.0
+
+        ok, _, loan = self.player.take_promissory_loan(rowen, 200.0, self.world, self.ledger, day=1)
+        self.assertTrue(ok)
+        self.assertNotIn("guild_rowen", self.player.guild_bank_balances)
+
+        # Simulate defaulting while traveling on the road past due_day
+        self.player.current_city = None
+        self.player.current_road = "road_oakhaven_vaelis"
+        triggered, summary = self.player.check_loan_default(self.world, self.ledger, day=loan.due_day + 1)
+        self.assertTrue(triggered)
+        self.assertIn("DEFAULT GUILLOTINE", summary.upper())
+        self.assertTrue(self.player.is_defaulted_debtor.get("guild_rowen"))
+        self.assertEqual(self.player.get_guild_standing("guild_rowen"), GuildStanding.OUTSIDER)
+
     def test_courier_dispatch_board(self):
         """Verify inspecting the courier dispatch board updates market intelligence to 2 days old."""
         rowen = self.world.get_guild("guild_rowen")

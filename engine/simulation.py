@@ -196,7 +196,12 @@ class SimulationEngine:
     def schedule_event(self, day: int, callback: Callable[[SimulationEngine], None]):
         self.scheduled_events.setdefault(day, []).append(callback)
 
-    def step_one_day(self, skip_crisis_check: bool = False) -> Dict[str, Any]:
+    def step_one_day(
+        self,
+        skip_crisis_check: bool = False,
+        auto_resolve_arrival: bool = True,
+        auto_resolve_tallage: bool = True,
+    ) -> Dict[str, Any]:
         """
         Advances the simulation by exactly 1 diurnal cycle and returns structured telemetry.
         """
@@ -250,12 +255,14 @@ class SimulationEngine:
         if self.player.current_road and not skip_crisis_check:
             road = self.world.get_road(self.player.current_road)
             from .crises import check_and_generate_road_crisis
-            road_crisis = check_and_generate_road_crisis(road, self.player, day)
+            road_crisis = check_and_generate_road_crisis(
+                road, self.player, day, world=self.world, rng=self._rng
+            )
 
         # 6. Player Diurnal Maintenance & Travel Movement
         prev_city = self.player.current_city
         prev_road_progress = self.player.road_progress_days
-        self.player.tick_day(self.world, self.ledger, day)
+        self.player.tick_day(self.world, self.ledger, day, auto_resolve_arrival=auto_resolve_arrival)
         player_arrived = (prev_city is None and self.player.current_city is not None)
 
         # 6a. Check Mid-Road Caravan Encounter with any RivalCaptain on the same road
@@ -279,7 +286,7 @@ class SimulationEngine:
             tax_lease_reports = self.player.tick_tax_farm_leases(self.world, self.ledger, day)
 
         # 6c. Headless Day-30 Tallage Auto-Resolution
-        if day == 30 and len(getattr(self.player, "tallage_history", [])) == 0:
+        if auto_resolve_tallage and day == 30 and len(getattr(self.player, "tallage_history", [])) == 0:
             if hasattr(self.player, "conduct_tallage_audit"):
                 self.player.conduct_tallage_audit(self.world, self.ledger, declaration_type="CUSTOMARY_65", day=30)
 
@@ -332,6 +339,13 @@ class SimulationEngine:
 
         self.current_day += 1
 
+        # 6f. Advance asynchronous parallel city work orders (Wheelwright, Livery, Rural Mill)
+        completed_orders: List[str] = []
+        if hasattr(self.player, "tick_city_work_orders"):
+            completed_orders = self.player.tick_city_work_orders(
+                self.world, self.ledger, self.current_day
+            )
+
         return {
             "day": day,
             "road_crisis": road_crisis,
@@ -345,6 +359,7 @@ class SimulationEngine:
             "tax_lease_reports": tax_lease_reports,
             "fever_updates": fever_updates,
             "spawned_fever": spawned_fever,
+            "completed_orders": completed_orders,
         }
 
     def tick_day(self):
