@@ -24,3 +24,6 @@ test_month_*_payload.json
 Thumbs.db
 .vscode/
 .idea/
+
+# Local reference media (do not track)
+Example pictures/
